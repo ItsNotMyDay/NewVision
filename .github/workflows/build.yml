@@ -12,12 +12,12 @@ on:
       - "package-lock.json"
       - "vite.config.*"
       - "src/**"
+      - "scripts/download-go2rtc.ps1"
       - "src-tauri/Cargo.toml"
       - "src-tauri/build.rs"
       - "src-tauri/tauri.conf.json"
       - "src-tauri/src/**"
       - "src-tauri/capabilities/**"
-      - "src-tauri/tauri.sidecar.conf.json"
   pull_request:
     branches:
       - main
@@ -27,12 +27,12 @@ on:
       - "package-lock.json"
       - "vite.config.*"
       - "src/**"
+      - "scripts/download-go2rtc.ps1"
       - "src-tauri/Cargo.toml"
       - "src-tauri/build.rs"
       - "src-tauri/tauri.conf.json"
       - "src-tauri/src/**"
       - "src-tauri/capabilities/**"
-      - "src-tauri/tauri.sidecar.conf.json"
   workflow_dispatch:
 
 permissions:
@@ -56,31 +56,41 @@ jobs:
       - name: Validate Tauri project
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $required = @(
+            "index.html",
             "package.json",
+            "src/main.js",
+            "src/styles.css",
             "src-tauri/Cargo.toml",
+            "src-tauri/build.rs",
             "src-tauri/tauri.conf.json",
-            "src-tauri/tauri.sidecar.conf.json",
-            "src-tauri/capabilities/default.json"
+            "src-tauri/src/main.rs",
+            "src-tauri/src/lib.rs",
+            "src-tauri/capabilities/default.json",
+            "src-tauri/capabilities/screens.json",
+            "scripts/download-go2rtc.ps1"
           )
           $missing = @($required | Where-Object { -not (Test-Path $_) })
           if ($missing.Count -gt 0) {
-            Write-Host "Required NewVision project files are missing:"
+            Write-Host "Required NewVision files are missing:"
             $missing | ForEach-Object { Write-Host " - $_" }
-            throw "The repository currently has CI configuration but no complete Tauri app. Add the application source, then rerun this workflow."
+            throw "NewVision source tree is incomplete."
           }
 
           $manifest = Get-Content "src-tauri/Cargo.toml" -Raw
           if ($manifest -notmatch '(?m)^\s*tauri-plugin-shell\s*=') {
-            throw 'Add tauri-plugin-shell = "2" to src-tauri/Cargo.toml before building the go2rtc sidecar.'
+            throw 'Add tauri-plugin-shell = "2" to src-tauri/Cargo.toml.'
           }
 
-          if (-not (Test-Path "src-tauri/src")) {
-            throw "src-tauri/src is missing; the Tauri Rust entry point must initialize tauri-plugin-shell."
-          }
           $rustSource = (Get-ChildItem "src-tauri/src" -Filter "*.rs" -File -Recurse | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
           if ($rustSource -notmatch 'tauri_plugin_shell::init\s*\(') {
-            throw "Register the shell plugin with .plugin(tauri_plugin_shell::init()) in the Tauri builder."
+            throw "Register tauri_plugin_shell::init() in the Tauri builder."
+          }
+
+          $tauriConfig = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          if ($tauriConfig.bundle.externalBin -notcontains "binaries/go2rtc") {
+            throw 'tauri.conf.json must declare bundle.externalBin = ["binaries/go2rtc"].'
           }
 
       - name: Setup Node.js
@@ -104,46 +114,37 @@ jobs:
 
           $release = Invoke-RestMethod -Uri "https://api.github.com/repos/AlexxIT/go2rtc/releases/latest" -Headers $headers
           $asset = $release.assets | Where-Object { $_.name -eq "go2rtc_win64.zip" } | Select-Object -First 1
-
           if ($null -eq $asset) {
-            throw "The latest AlexxIT/go2rtc release ($($release.tag_name)) does not contain go2rtc_win64.zip."
+            throw "The latest AlexxIT/go2rtc release ($($release.tag_name)) has no go2rtc_win64.zip asset."
           }
 
           $archive = Join-Path $env:RUNNER_TEMP "go2rtc_win64.zip"
           $extractDir = Join-Path $env:RUNNER_TEMP "go2rtc-extracted"
-
-          Write-Host "Downloading go2rtc $($release.tag_name) from $($asset.browser_download_url)"
+          Write-Host "Downloading go2rtc $($release.tag_name)..."
           Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $archive
 
           if ($asset.digest -and $asset.digest.StartsWith("sha256:")) {
-            $expectedHash = $asset.digest.Substring("sha256:".Length).ToLowerInvariant()
+            $expectedHash = $asset.digest.Substring(7).ToLowerInvariant()
             $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actualHash -ne $expectedHash) {
-              throw "go2rtc archive SHA-256 mismatch. Expected $expectedHash, got $actualHash."
+              throw "go2rtc ZIP SHA-256 mismatch. Expected $expectedHash, got $actualHash."
             }
           }
 
-          if (Test-Path $extractDir) {
-            Remove-Item $extractDir -Recurse -Force
-          }
+          if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
           New-Item -ItemType Directory -Path $extractDir | Out-Null
           Expand-Archive -Path $archive -DestinationPath $extractDir -Force
 
-          $go2rtc = Get-ChildItem -Path $extractDir -Filter "go2rtc.exe" -File -Recurse | Select-Object -First 1
-          if ($null -eq $go2rtc) {
-            throw "go2rtc.exe was not found inside go2rtc_win64.zip."
-          }
+          $binary = Get-ChildItem -Path $extractDir -Filter "go2rtc.exe" -File -Recurse | Select-Object -First 1
+          if ($null -eq $binary) { throw "go2rtc.exe was not found inside go2rtc_win64.zip." }
 
           $sidecarDir = Join-Path $env:GITHUB_WORKSPACE "src-tauri/binaries"
           New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
           $sidecarPath = Join-Path $sidecarDir "go2rtc-x86_64-pc-windows-msvc.exe"
-          Copy-Item -Path $go2rtc.FullName -Destination $sidecarPath -Force
+          Copy-Item -Path $binary.FullName -Destination $sidecarPath -Force
+          if ((Get-Item $sidecarPath).Length -lt 1MB) { throw "Downloaded go2rtc executable is unexpectedly small." }
 
-          if ((Get-Item $sidecarPath).Length -lt 1MB) {
-            throw "Downloaded go2rtc sidecar looks unexpectedly small."
-          }
-
-          Write-Host "Prepared Tauri sidecar: $sidecarPath"
+          Write-Host "Prepared sidecar: $sidecarPath"
           Get-FileHash -Path $sidecarPath -Algorithm SHA256
 
       - name: Install frontend dependencies
@@ -155,7 +156,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          args: --config src-tauri/tauri.sidecar.conf.json
           uploadWorkflowArtifacts: true
           workflowArtifactNamePattern: "NewVision-[version]-[platform]-[arch]-[bundle]"
 
@@ -169,9 +169,7 @@ jobs:
           releaseName: "NewVision ${{ github.ref_name }}"
           releaseBody: |
             NewVision Windows release.
-
-            Download the Windows installer from the assets below.
+            Generated installers are available in the release assets.
           generateReleaseNotes: true
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          args: --config src-tauri/tauri.sidecar.conf.json

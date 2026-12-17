@@ -1,2 +1,6 @@
-# Downloaded by .github/workflows/build.yml; do not commit platform binaries.
-/src-tauri/binaries/go2rtc-*.exe
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/go2rtc-*.exe
+src-tauri/resources/go2rtc.exe

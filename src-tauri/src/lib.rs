@@ -1,0 +1,640 @@
+use std::{
+    collections::HashMap,
+    fs,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    thread,
+    time::Duration,
+};
+
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, State,
+    WebviewUrl, WebviewWindowBuilder,
+};
+use uuid::Uuid;
+use tauri_plugin_shell::{process::{CommandChild, CommandEvent}, ShellExt};
+
+const GO2RTC_BASE_URL: &str = "http://127.0.0.1:1984";
+const GO2RTC_API_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct AppConfig {
+    version: u32,
+    cameras: Vec<Camera>,
+    layouts: HashMap<String, Vec<String>>,
+    selected_monitors: Vec<usize>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            cameras: Vec::new(),
+            layouts: HashMap::new(),
+            selected_monitors: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Camera {
+    id: String,
+    name: String,
+    ip: String,
+    port: u16,
+    // RTSP credentials are stored in the user's app_config_dir/config.json.
+    // They are deliberately never sent back to the frontend.
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddCameraInput {
+    name: String,
+    ip: String,
+    port: u16,
+    password: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CameraDto {
+    id: String,
+    name: String,
+    ip: String,
+    port: u16,
+    low_stream: String,
+    high_stream: String,
+}
+
+impl From<&Camera> for CameraDto {
+    fn from(camera: &Camera) -> Self {
+        Self {
+            id: camera.id.clone(),
+            name: camera.name.clone(),
+            ip: camera.ip.clone(),
+            port: camera.port,
+            low_stream: stream_name(&camera.id, "low"),
+            high_stream: stream_name(&camera.id, "high"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AddCameraResult {
+    camera: CameraDto,
+    relay_ready: bool,
+    warning: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct AppSnapshot {
+    cameras: Vec<CameraDto>,
+    layouts: HashMap<String, Vec<String>>,
+    selected_monitors: Vec<usize>,
+    go2rtc_url: String,
+    relay_ready: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct MonitorDto {
+    index: usize,
+    name: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale_factor: f64,
+}
+
+struct AppState {
+    config: Mutex<AppConfig>,
+    config_path: PathBuf,
+    go2rtc_config_path: PathBuf,
+    child: Mutex<Option<CommandChild>>,
+    go2rtc_url: String,
+}
+
+fn lock_error<T>(_: std::sync::PoisonError<T>) -> String {
+    "Внутренняя ошибка: состояние приложения заблокировано".to_string()
+}
+
+fn load_config(path: &Path) -> AppConfig {
+    match fs::read_to_string(path) {
+        Ok(contents) => serde_json::from_str::<AppConfig>(&contents).unwrap_or_default(),
+        Err(_) => AppConfig::default(),
+    }
+}
+
+fn persist_config(path: &Path, config: &AppConfig) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Не удалось определить каталог настроек".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать каталог настроек: {e}"))?;
+
+    let json = serde_json::to_vec_pretty(config)
+        .map_err(|e| format!("Не удалось сериализовать настройки: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("Не удалось сохранить config.json: {e}"))
+}
+
+fn stream_name(camera_id: &str, quality: &str) -> String {
+    format!("cam_{camera_id}_{quality}")
+}
+
+fn rtsp_url(camera: &Camera, quality: &str) -> String {
+    let encoded_password = utf8_percent_encode(&camera.password, NON_ALPHANUMERIC).to_string();
+    let host = match camera.ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(_)) => format!("[{}]", camera.ip),
+        _ => camera.ip.clone(),
+    };
+    let path = if quality == "high" { "onvif1" } else { "onvif2" };
+
+    format!(
+        "rtsp://admin:{encoded_password}@{host}:{}/{path}",
+        camera.port
+    )
+}
+
+fn http_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(GO2RTC_API_TIMEOUT)
+        .build()
+        .map_err(|e| format!("Не удалось создать HTTP-клиент: {e}"))
+}
+
+fn relay_is_ready(base_url: &str) -> bool {
+    let Ok(client) = http_client() else {
+        return false;
+    };
+    client
+        .get(format!("{base_url}/api/streams"))
+        .send()
+        .map(|response| response.status().is_success())
+        .unwrap_or(false)
+}
+
+fn register_one_stream(
+    client: &Client,
+    base_url: &str,
+    name: &str,
+    source: &str,
+) -> Result<(), String> {
+    let response = client
+        .put(format!("{base_url}/api/streams"))
+        .query(&[("name", name), ("src", source)])
+        .send()
+        .map_err(|e| format!("Не удалось обратиться к go2rtc: {e}"))?;
+
+    response
+        .error_for_status()
+        .map(|_| ())
+        .map_err(|e| format!("go2rtc отклонил поток {name}: {e}"))
+}
+
+fn register_camera(client: &Client, base_url: &str, camera: &Camera) -> Result<(), String> {
+    let low_name = stream_name(&camera.id, "low");
+    let high_name = stream_name(&camera.id, "high");
+
+    register_one_stream(client, base_url, &low_name, &rtsp_url(camera, "low"))?;
+    if let Err(error) = register_one_stream(client, base_url, &high_name, &rtsp_url(camera, "high")) {
+        // Do not leave a half-registered camera if only its second stream failed.
+        let _ = delete_one_stream(client, base_url, &low_name);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn delete_one_stream(client: &Client, base_url: &str, name: &str) -> Result<(), String> {
+    let response = client
+        .delete(format!("{base_url}/api/streams"))
+        .query(&[("src", name)])
+        .send()
+        .map_err(|e| format!("Не удалось удалить поток {name}: {e}"))?;
+
+    response
+        .error_for_status()
+        .map(|_| ())
+        .map_err(|e| format!("go2rtc не удалил поток {name}: {e}"))
+}
+
+fn delete_camera_streams(client: &Client, base_url: &str, camera_id: &str) {
+    let _ = delete_one_stream(client, base_url, &stream_name(camera_id, "low"));
+    let _ = delete_one_stream(client, base_url, &stream_name(camera_id, "high"));
+}
+
+fn ensure_go2rtc_yaml(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Ok(());
+    }
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Не удалось определить каталог go2rtc.yaml".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать каталог go2rtc: {e}"))?;
+
+    // API is bound to loopback only. RTSP sources can still point to Radmin VPN IPs.
+    let yaml = r#"api:
+  listen: 127.0.0.1:1984
+  origin: "*"
+log:
+  level: warn
+"#;
+    fs::write(path, yaml).map_err(|e| format!("Не удалось создать go2rtc.yaml: {e}"))
+}
+
+fn sync_saved_cameras(app: AppHandle) {
+    let base_url = app.state::<AppState>().go2rtc_url.clone();
+    let Ok(client) = http_client() else {
+        return;
+    };
+
+    for attempt in 0..40 {
+        if relay_is_ready(&base_url) {
+            // Read the latest JSON snapshot only after go2rtc is ready. This also
+            // includes cameras added while the sidecar was still starting.
+            let cameras = match app.state::<AppState>().config.lock() {
+                Ok(config) => config.cameras.clone(),
+                Err(_) => return,
+            };
+            for camera in &cameras {
+                if let Err(error) = register_camera(&client, &base_url, camera) {
+                    eprintln!("NewVision: {error}");
+                }
+            }
+            return;
+        }
+        if attempt < 39 {
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    eprintln!("NewVision: go2rtc did not become ready; saved cameras will be retried next launch.");
+}
+
+fn start_go2rtc(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let base_url = state.go2rtc_url.clone();
+
+    if relay_is_ready(&base_url) {
+        let app_handle = app.clone();
+        thread::spawn(move || sync_saved_cameras(app_handle));
+        return Ok(());
+    }
+
+    ensure_go2rtc_yaml(&state.go2rtc_config_path)?;
+    let config_path = state.go2rtc_config_path.to_string_lossy().to_string();
+    let command = app
+        .shell()
+        .sidecar("go2rtc")
+        .map_err(|e| format!("Не удалось найти встроенный sidecar go2rtc: {e}"))?
+        .args(["-config".to_string(), config_path])
+        .set_process_group(true)
+        .kill_on_drop(true);
+
+    let (mut events, child) = command
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить go2rtc sidecar: {e}"))?;
+    *state.child.lock().map_err(lock_error)? = Some(child);
+
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            match event {
+                CommandEvent::Stdout(line) => {
+                    let line = String::from_utf8_lossy(&line);
+                    eprintln!("go2rtc: {line}");
+                }
+                CommandEvent::Stderr(line) => {
+                    let line = String::from_utf8_lossy(&line);
+                    eprintln!("go2rtc: {line}");
+                }
+                CommandEvent::Terminated(payload) => {
+                    eprintln!("NewVision: go2rtc terminated with code {:?}", payload.code);
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let app_handle = app.clone();
+    thread::spawn(move || sync_saved_cameras(app_handle));
+    Ok(())
+}
+
+fn to_monitor_dto(index: usize, monitor: &tauri::window::Monitor) -> MonitorDto {
+    let position = monitor.position();
+    let size = monitor.size();
+    MonitorDto {
+        index,
+        name: monitor
+            .name()
+            .map(|name| name.to_string())
+            .unwrap_or_else(|| format!("Монитор {}", index + 1)),
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+        scale_factor: monitor.scale_factor(),
+    }
+}
+
+#[tauri::command]
+fn list_monitors(app: AppHandle) -> Result<Vec<MonitorDto>, String> {
+    let window = app
+        .get_webview_window("main")
+        .or_else(|| app.webview_windows().into_values().next())
+        .ok_or_else(|| "Не найдено окно приложения для получения списка мониторов".to_string())?;
+
+    let monitors = window
+        .available_monitors()
+        .map_err(|e| format!("Не удалось получить список мониторов: {e}"))?;
+
+    Ok(monitors
+        .iter()
+        .enumerate()
+        .map(|(index, monitor)| to_monitor_dto(index, monitor))
+        .collect())
+}
+
+#[tauri::command]
+fn get_app_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+    let config = state.config.lock().map_err(lock_error)?.clone();
+    let cameras = config.cameras.iter().map(CameraDto::from).collect();
+
+    Ok(AppSnapshot {
+        cameras,
+        layouts: config.layouts,
+        selected_monitors: config.selected_monitors,
+        go2rtc_url: state.go2rtc_url.clone(),
+        relay_ready: relay_is_ready(&state.go2rtc_url),
+    })
+}
+
+#[tauri::command]
+fn add_camera(input: AddCameraInput, state: State<'_, AppState>) -> Result<AddCameraResult, String> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err("Укажите название камеры".to_string());
+    }
+    if name.chars().count() > 80 {
+        return Err("Название камеры не должно быть длиннее 80 символов".to_string());
+    }
+
+    let ip: IpAddr = input
+        .ip
+        .trim()
+        .parse()
+        .map_err(|_| "Введите корректный IPv4 или IPv6 адрес камеры".to_string())?;
+    if input.port == 0 {
+        return Err("Порт должен быть в диапазоне 1–65535".to_string());
+    }
+
+    let camera = Camera {
+        id: Uuid::new_v4().simple().to_string(),
+        name: name.to_string(),
+        ip: ip.to_string(),
+        port: input.port,
+        password: input.password,
+    };
+
+    {
+        let mut config = state.config.lock().map_err(lock_error)?;
+        config.cameras.push(camera.clone());
+        if let Err(error) = persist_config(&state.config_path, &config) {
+            config.cameras.retain(|item| item.id != camera.id);
+            return Err(error);
+        }
+    }
+
+    let relay_result = http_client().and_then(|client| {
+        register_camera(&client, &state.go2rtc_url, &camera)
+    });
+    let (relay_ready, warning) = match relay_result {
+        Ok(()) => (true, None),
+        Err(error) => (false, Some(format!(
+            "Камера сохранена. Потоки будут зарегистрированы, когда go2rtc станет доступен: {error}"
+        ))),
+    };
+
+    Ok(AddCameraResult {
+        camera: CameraDto::from(&camera),
+        relay_ready,
+        warning,
+    })
+}
+
+#[tauri::command]
+fn delete_camera(camera_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let camera_id = camera_id.trim().to_string();
+    if camera_id.is_empty() {
+        return Err("Не указан идентификатор камеры".to_string());
+    }
+
+    {
+        let mut config = state.config.lock().map_err(lock_error)?;
+        let previous = config.clone();
+        config.cameras.retain(|camera| camera.id != camera_id);
+        for camera_ids in config.layouts.values_mut() {
+            camera_ids.retain(|id| id != &camera_id);
+        }
+        if let Err(error) = persist_config(&state.config_path, &config) {
+            *config = previous;
+            return Err(error);
+        }
+    }
+
+    if let Ok(client) = http_client() {
+        delete_camera_streams(&client, &state.go2rtc_url, &camera_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_screen_layout(
+    screen_index: usize,
+    camera_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut config = state.config.lock().map_err(lock_error)?;
+    let known_ids: Vec<String> = config.cameras.iter().map(|camera| camera.id.clone()).collect();
+    let mut unique = Vec::new();
+
+    for id in camera_ids {
+        if !known_ids.iter().any(|known| known == &id) {
+            return Err(format!("Камера {id} больше не существует"));
+        }
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+
+    config.layouts.insert(screen_index.to_string(), unique);
+    persist_config(&state.config_path, &config)
+}
+
+#[tauri::command]
+fn open_monitor_windows(
+    app: AppHandle,
+    monitor_indices: Vec<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    if monitor_indices.is_empty() {
+        return Err("Выберите хотя бы один монитор".to_string());
+    }
+
+    let main_window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
+    let monitors = main_window
+        .available_monitors()
+        .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+
+    let mut indices = Vec::new();
+    for index in monitor_indices {
+        if index >= monitors.len() {
+            return Err(format!("Монитор с индексом {index} больше недоступен"));
+        }
+        if !indices.contains(&index) {
+            indices.push(index);
+        }
+    }
+
+    {
+        let mut config = state.config.lock().map_err(lock_error)?;
+        config.selected_monitors = indices.clone();
+        persist_config(&state.config_path, &config)?;
+    }
+
+    // Close screen windows that were active before but are no longer selected.
+    let stale_labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter_map(|label| {
+            let index = label.strip_prefix("screen-")?.parse::<usize>().ok()?;
+            if indices.contains(&index) { None } else { Some(label.clone()) }
+        })
+        .collect();
+    for stale_label in stale_labels {
+        if let Some(window) = app.get_webview_window(&stale_label) {
+            window
+                .close()
+                .map_err(|e| format!("Не удалось закрыть невыбранное окно {stale_label}: {e}"))?;
+        }
+    }
+
+    // Close screen windows that were active before but are no longer selected.
+    let stale_labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter_map(|label| {
+            let index = label.strip_prefix("screen-")?.parse::<usize>().ok()?;
+            if indices.contains(&index) { None } else { Some(label.clone()) }
+        })
+        .collect();
+    for stale_label in stale_labels {
+        if let Some(window) = app.get_webview_window(&stale_label) {
+            window
+                .close()
+                .map_err(|e| format!("Не удалось закрыть невыбранное окно {stale_label}: {e}"))?;
+        }
+    }
+
+    let mut labels = Vec::new();
+    for index in indices {
+        let monitor = &monitors[index];
+        let label = format!("screen-{index}");
+        let position = monitor.position();
+        let size = monitor.size();
+        let physical_position = PhysicalPosition::new(position.x, position.y);
+        let physical_size = PhysicalSize::new(size.width, size.height);
+
+        if let Some(window) = app.get_webview_window(&label) {
+            window
+                .set_position(physical_position)
+                .map_err(|e| format!("Не удалось переместить окно {label}: {e}"))?;
+            window
+                .set_size(physical_size)
+                .map_err(|e| format!("Не удалось изменить размер окна {label}: {e}"))?;
+            window
+                .show()
+                .map_err(|e| format!("Не удалось показать окно {label}: {e}"))?;
+            let _ = window.set_focus();
+        } else {
+            WebviewWindowBuilder::new(
+                &app,
+                &label,
+                WebviewUrl::App("index.html".into()),
+            )
+            .title(format!("NewVision — экран {}", index + 1))
+            .decorations(false)
+            .resizable(true)
+            // Builder dimensions are logical pixels; Monitor gives physical pixels.
+            .position(
+                position.x as f64 / monitor.scale_factor(),
+                position.y as f64 / monitor.scale_factor(),
+            )
+            .inner_size(
+                size.width as f64 / monitor.scale_factor(),
+                size.height as f64 / monitor.scale_factor(),
+            )
+            .build()
+            .map_err(|e| format!("Не удалось создать окно {label}: {e}"))?;
+        }
+        labels.push(label);
+    }
+
+    Ok(labels)
+}
+
+#[tauri::command]
+fn go2rtc_status(state: State<'_, AppState>) -> bool {
+    relay_is_ready(&state.go2rtc_url)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            fs::create_dir_all(&config_dir)?;
+            let config_path = config_dir.join("config.json");
+            let go2rtc_config_path = config_dir.join("go2rtc.yaml");
+            let config = load_config(&config_path);
+
+            app.manage(AppState {
+                config: Mutex::new(config),
+                config_path,
+                go2rtc_config_path,
+                child: Mutex::new(None),
+                go2rtc_url: GO2RTC_BASE_URL.to_string(),
+            });
+
+            if let Err(error) = start_go2rtc(app.handle()) {
+                eprintln!("NewVision: {error}");
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_monitors,
+            get_app_snapshot,
+            add_camera,
+            delete_camera,
+            save_screen_layout,
+            open_monitor_windows,
+            go2rtc_status
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building NewVision")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Ok(mut child) = state.child.lock() {
+                        if let Some(process) = child.take() {
+                            let _ = process.kill();
+                        }
+                    }
+                }
+            }
+        });
+}
