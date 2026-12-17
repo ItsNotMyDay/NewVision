@@ -530,7 +530,7 @@ fn save_screen_layout(
 }
 
 #[tauri::command]
-fn open_monitor_windows(
+async fn open_monitor_windows(
     app: AppHandle,
     monitor_indices: Vec<usize>,
     state: State<'_, AppState>,

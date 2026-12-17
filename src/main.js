@@ -141,7 +141,7 @@ async function renderDashboard() {
         </section>
 
         <footer class="dashboard-footer">
-          <span>NewVision 0.1.0</span>
+          <span>NewVision 0.1.2</span>
           <span>Потоки: RTSP → go2rtc → WebRTC / MSE</span>
           <button class="text-button" id="refresh-state">Обновить статус</button>
         </footer>
