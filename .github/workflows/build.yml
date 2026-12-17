@@ -1,0 +1,138 @@
+name: Windows release build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: newvision-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build NewVision (Windows x64)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Tauri project
+        shell: pwsh
+        run: |
+          $required = @(
+            "package.json",
+            "src-tauri/Cargo.toml",
+            "src-tauri/tauri.conf.json"
+          )
+          $missing = @($required | Where-Object { -not (Test-Path $_) })
+          if ($missing.Count -gt 0) {
+            Write-Host "Required NewVision project files are missing:"
+            $missing | ForEach-Object { Write-Host " - $_" }
+            throw "The repository currently has CI configuration but no complete Tauri app. Add the application source, then rerun this workflow."
+          }
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download latest go2rtc Windows x64 sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $headers = @{
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+            "User-Agent" = "NewVision-GitHub-Actions"
+          }
+
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/AlexxIT/go2rtc/releases/latest" -Headers $headers
+          $asset = $release.assets | Where-Object { $_.name -eq "go2rtc_win64.zip" } | Select-Object -First 1
+
+          if ($null -eq $asset) {
+            throw "The latest AlexxIT/go2rtc release ($($release.tag_name)) does not contain go2rtc_win64.zip."
+          }
+
+          $archive = Join-Path $env:RUNNER_TEMP "go2rtc_win64.zip"
+          $extractDir = Join-Path $env:RUNNER_TEMP "go2rtc-extracted"
+
+          Write-Host "Downloading go2rtc $($release.tag_name) from $($asset.browser_download_url)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $archive
+
+          if ($asset.digest -and $asset.digest.StartsWith("sha256:")) {
+            $expectedHash = $asset.digest.Substring("sha256:".Length).ToLowerInvariant()
+            $actualHash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "go2rtc archive SHA-256 mismatch. Expected $expectedHash, got $actualHash."
+            }
+          }
+
+          if (Test-Path $extractDir) {
+            Remove-Item $extractDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $extractDir | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $extractDir -Force
+
+          $go2rtc = Get-ChildItem -Path $extractDir -Filter "go2rtc.exe" -File -Recurse | Select-Object -First 1
+          if ($null -eq $go2rtc) {
+            throw "go2rtc.exe was not found inside go2rtc_win64.zip."
+          }
+
+          $sidecarDir = Join-Path $env:GITHUB_WORKSPACE "src-tauri/binaries"
+          New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
+          $sidecarPath = Join-Path $sidecarDir "go2rtc-x86_64-pc-windows-msvc.exe"
+          Copy-Item -Path $go2rtc.FullName -Destination $sidecarPath -Force
+
+          if ((Get-Item $sidecarPath).Length -lt 1MB) {
+            throw "Downloaded go2rtc sidecar looks unexpectedly small."
+          }
+
+          Write-Host "Prepared Tauri sidecar: $sidecarPath"
+          Get-FileHash -Path $sidecarPath -Algorithm SHA256
+
+      - name: Install frontend dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Windows installers
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --config src-tauri/tauri.sidecar.conf.json
+          uploadWorkflowArtifacts: true
+          workflowArtifactNamePattern: "NewVision-[version]-[platform]-[arch]-[bundle]"
+
+      - name: Build and publish GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "NewVision ${{ github.ref_name }}"
+          releaseBody: |
+            NewVision Windows release.
+
+            Download the Windows installer from the assets below.
+          generateReleaseNotes: true
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          args: --config src-tauri/tauri.sidecar.conf.json
