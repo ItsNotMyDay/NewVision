@@ -33,9 +33,12 @@ if ($asset.digest -and $asset.digest.StartsWith('sha256:')) {
 
 New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 Expand-Archive -Path $tempZip -DestinationPath $tempDir -Force
-$binary = Get-ChildItem -Path $tempDir -Recurse -File |
-    Where-Object { $_.Extension -ieq '.exe' -or $_.Name -ieq 'go2rtc' } |
-    Select-Object -First 1
+$files = Get-ChildItem -Path $tempDir -Recurse -File
+Write-Host 'Files found in go2rtc_win64.zip:'
+$files | ForEach-Object { Write-Host " - $($_.FullName)" }
+$binary = $files | Where-Object {
+    $_.Extension -ieq '.exe' -or $_.Name -ieq 'go2rtc'
+} | Select-Object -First 1
 if (-not $binary) {
     $archiveFiles = Get-ChildItem -Path $tempDir -Recurse -File | Select-Object -ExpandProperty FullName
     Write-Host 'Files found in go2rtc_win64.zip:'
