@@ -344,8 +344,10 @@ fn start_go2rtc(app: &AppHandle) -> Result<(), String> {
         // The supervisor observes this flag and starts a fresh process.
         let state = app_handle.state::<AppState>();
         state.sidecar_running.store(false, Ordering::SeqCst);
-        if let Ok(mut child) = state.child.lock() {
-            child.take();
+        {
+            if let Ok(mut child) = state.child.lock() {
+                child.take();
+            }
         }
     });
 
