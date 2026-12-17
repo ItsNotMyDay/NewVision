@@ -33,9 +33,14 @@ if ($asset.digest -and $asset.digest.StartsWith('sha256:')) {
 
 New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 Expand-Archive -Path $tempZip -DestinationPath $tempDir -Force
-$binary = Get-ChildItem -Path $tempDir -Filter 'go2rtc.exe' -File -Recurse | Select-Object -First 1
+$binary = Get-ChildItem -Path $tempDir -Recurse -File |
+    Where-Object { $_.Extension -ieq '.exe' -or $_.Name -ieq 'go2rtc' } |
+    Select-Object -First 1
 if (-not $binary) {
-    throw 'go2rtc.exe was not found inside the downloaded archive.'
+    $archiveFiles = Get-ChildItem -Path $tempDir -Recurse -File | Select-Object -ExpandProperty FullName
+    Write-Host 'Files found in go2rtc_win64.zip:'
+    $archiveFiles | ForEach-Object { Write-Host " - $_" }
+    throw 'No Windows executable was found inside go2rtc_win64.zip.'
 }
 
 Copy-Item -Path $binary.FullName -Destination $targetBinary -Force
