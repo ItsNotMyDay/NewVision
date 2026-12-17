@@ -135,16 +135,15 @@ jobs:
           New-Item -ItemType Directory -Path $extractDir | Out-Null
           Expand-Archive -Path $archive -DestinationPath $extractDir -Force
 
-          $binary = Get-ChildItem -Path $extractDir -Recurse -File |
-  Where-Object { $_.Extension -ieq ".exe" -or $_.Name -ieq "go2rtc" } |
-  Select-Object -First 1
-if ($null -eq $binary) {
-  $archiveFiles = Get-ChildItem -Path $extractDir -Recurse -File | Select-Object -ExpandProperty FullName
-  Write-Host "Files found in go2rtc_win64.zip:"
-  $archiveFiles | ForEach-Object { Write-Host " - $_" }
-  throw "No Windows executable was found inside go2rtc_win64.zip."
-}
-          if ($null -eq $binary) { throw "go2rtc.exe was not found inside go2rtc_win64.zip." }
+          $files = Get-ChildItem -Path $extractDir -Recurse -File
+          Write-Host "Files found in go2rtc_win64.zip:"
+          $files | ForEach-Object { Write-Host " - $($_.FullName)" }
+          $binary = $files | Where-Object {
+            $_.Extension -ieq ".exe" -or $_.Name -ieq "go2rtc"
+          } | Select-Object -First 1
+          if ($null -eq $binary) {
+            throw "No Windows executable was found inside go2rtc_win64.zip."
+          }
 
           $sidecarDir = Join-Path $env:GITHUB_WORKSPACE "src-tauri/binaries"
           New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
