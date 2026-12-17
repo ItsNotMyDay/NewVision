@@ -11,28 +11,38 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "windows": [{
-      "label": "main",
-      "title": "NewVision — управление камерами",
-      "width": 1180,
-      "height": 820,
-      "minWidth": 900,
-      "minHeight": 650,
-      "center": true,
-      "resizable": true
-    }],
+    "windows": [
+      {
+        "label": "main",
+        "title": "NewVision — управление камерами",
+        "width": 1180,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 650,
+        "center": true,
+        "resizable": true
+      }
+    ],
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'unsafe-eval' http://127.0.0.1:1984; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost http://127.0.0.1:1984 ws://127.0.0.1:1984; media-src 'self' blob: http://127.0.0.1:1984; worker-src 'self' blob:"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
+    "targets": [
+      "nsis",
+      "msi"
+    ],
     "windows": {
       "nsis": {
         "displayLanguageSelector": false
       }
     },
-    "externalBin": ["binaries/go2rtc"]
+    "externalBin": [
+      "binaries/go2rtc"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ]
   }
 }

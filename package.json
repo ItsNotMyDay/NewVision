@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "download-go2rtc": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\download-go2rtc.ps1"
+    "download-go2rtc": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\download-go2rtc.ps1",
+    "icons": "tauri icon src-tauri/icons/app-icon.svg --output src-tauri/icons"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0"

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1425"/>
+      <stop offset="1" stop-color="#162843"/>
+    </linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#83c7ff"/>
+      <stop offset="1" stop-color="#287dff"/>
+    </linearGradient>
+    <radialGradient id="lens">
+      <stop offset="0" stop-color="#091322"/>
+      <stop offset=".7" stop-color="#174d85"/>
+      <stop offset="1" stop-color="#0d294b"/>
+    </radialGradient>
+  </defs>
+  <rect x="38" y="38" width="948" height="948" rx="220" fill="url(#bg)" stroke="#4d91ed" stroke-width="18"/>
+  <circle cx="512" cy="340" r="205" fill="#122d50" stroke="url(#blue)" stroke-width="26"/>
+  <circle cx="512" cy="340" r="151" fill="url(#lens)" stroke="#398df6" stroke-width="20"/>
+  <circle cx="512" cy="340" r="98" fill="#071325" stroke="#92ceff" stroke-width="16"/>
+  <circle cx="512" cy="318" r="32" fill="#b6e0ff"/>
+  <text x="512" y="800" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="292" font-weight="700" letter-spacing="-18" fill="#edf5ff">NV</text>
+  <rect x="350" y="866" width="324" height="28" rx="14" fill="#3187ff"/>
+</svg>

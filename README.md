@@ -29,6 +29,7 @@ NewVision — Windows-приложение для одновременного �
 ```powershell
 npm install
 npm run download-go2rtc
+npm run icons
 npm run tauri dev
 ```
 
@@ -39,6 +40,10 @@ src-tauri/binaries/go2rtc-x86_64-pc-windows-msvc.exe
 ```
 
 Файл sidecar исключён из Git и не коммитится в репозиторий.
+
+## Иконки приложения
+
+Исходная SVG-иконка хранится в `src-tauri/icons/app-icon.svg`. Команда `npm run icons` генерирует `icon.ico`, PNG-набор и остальные форматы, необходимые Tauri. GitHub Actions выполняет её автоматически перед сборкой.
 
 ## Сборка установщика
 

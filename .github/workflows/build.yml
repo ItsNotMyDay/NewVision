@@ -18,6 +18,7 @@ on:
       - "src-tauri/tauri.conf.json"
       - "src-tauri/src/**"
       - "src-tauri/capabilities/**"
+      - "src-tauri/icons/**"
   pull_request:
     branches:
       - main
@@ -33,6 +34,7 @@ on:
       - "src-tauri/tauri.conf.json"
       - "src-tauri/src/**"
       - "src-tauri/capabilities/**"
+      - "src-tauri/icons/**"
   workflow_dispatch:
 
 permissions:
@@ -69,6 +71,7 @@ jobs:
             "src-tauri/src/lib.rs",
             "src-tauri/capabilities/default.json",
             "src-tauri/capabilities/screens.json",
+            "src-tauri/icons/app-icon.svg",
             "scripts/download-go2rtc.ps1"
           )
           $missing = @($required | Where-Object { -not (Test-Path $_) })
@@ -91,6 +94,9 @@ jobs:
           $tauriConfig = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
           if ($tauriConfig.bundle.externalBin -notcontains "binaries/go2rtc") {
             throw 'tauri.conf.json must declare bundle.externalBin = ["binaries/go2rtc"].'
+          }
+          if ($tauriConfig.bundle.icon -notcontains "icons/icon.ico") {
+            throw 'tauri.conf.json must declare bundle.icon = ["icons/icon.ico"].'
           }
 
       - name: Setup Node.js
@@ -156,6 +162,9 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm install --no-audit --no-fund
+
+      - name: Generate Tauri application icons
+        run: npm run icons
 
       - name: Build Windows installers
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

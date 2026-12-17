@@ -469,8 +469,13 @@ fn save_screen_layout(
         }
     }
 
+    let previous = config.clone();
     config.layouts.insert(screen_index.to_string(), unique);
-    persist_config(&state.config_path, &config)
+    if let Err(error) = persist_config(&state.config_path, &config) {
+        *config = previous;
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -502,24 +507,11 @@ fn open_monitor_windows(
 
     {
         let mut config = state.config.lock().map_err(lock_error)?;
+        let previous = config.clone();
         config.selected_monitors = indices.clone();
-        persist_config(&state.config_path, &config)?;
-    }
-
-    // Close screen windows that were active before but are no longer selected.
-    let stale_labels: Vec<String> = app
-        .webview_windows()
-        .keys()
-        .filter_map(|label| {
-            let index = label.strip_prefix("screen-")?.parse::<usize>().ok()?;
-            if indices.contains(&index) { None } else { Some(label.clone()) }
-        })
-        .collect();
-    for stale_label in stale_labels {
-        if let Some(window) = app.get_webview_window(&stale_label) {
-            window
-                .close()
-                .map_err(|e| format!("Не удалось закрыть невыбранное окно {stale_label}: {e}"))?;
+        if let Err(error) = persist_config(&state.config_path, &config) {
+            *config = previous;
+            return Err(error);
         }
     }
 
@@ -561,7 +553,9 @@ fn open_monitor_windows(
                 .map_err(|e| format!("Не удалось показать окно {label}: {e}"))?;
             let _ = window.set_focus();
         } else {
-            WebviewWindowBuilder::new(
+            // Create at a safe origin, then position using physical monitor
+            // coordinates so mixed-DPI displays do not end up offset.
+            let window = WebviewWindowBuilder::new(
                 &app,
                 &label,
                 WebviewUrl::App("index.html".into()),
@@ -569,17 +563,22 @@ fn open_monitor_windows(
             .title(format!("NewVision — экран {}", index + 1))
             .decorations(false)
             .resizable(true)
-            // Builder dimensions are logical pixels; Monitor gives physical pixels.
-            .position(
-                position.x as f64 / monitor.scale_factor(),
-                position.y as f64 / monitor.scale_factor(),
-            )
+            .position(0.0, 0.0)
             .inner_size(
                 size.width as f64 / monitor.scale_factor(),
                 size.height as f64 / monitor.scale_factor(),
             )
             .build()
             .map_err(|e| format!("Не удалось создать окно {label}: {e}"))?;
+            window
+                .set_position(physical_position)
+                .map_err(|e| format!("Не удалось переместить окно {label}: {e}"))?;
+            window
+                .set_size(physical_size)
+                .map_err(|e| format!("Не удалось изменить размер окна {label}: {e}"))?;
+            window
+                .show()
+                .map_err(|e| format!("Не удалось показать окно {label}: {e}"))?;
         }
         labels.push(label);
     }
