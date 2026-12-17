@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate Tauri project
         shell: pwsh
@@ -35,7 +35,9 @@ jobs:
           $required = @(
             "package.json",
             "src-tauri/Cargo.toml",
-            "src-tauri/tauri.conf.json"
+            "src-tauri/tauri.conf.json",
+            "src-tauri/tauri.sidecar.conf.json",
+            "src-tauri/capabilities/default.json"
           )
           $missing = @($required | Where-Object { -not (Test-Path $_) })
           if ($missing.Count -gt 0) {
@@ -44,10 +46,24 @@ jobs:
             throw "The repository currently has CI configuration but no complete Tauri app. Add the application source, then rerun this workflow."
           }
 
+          $manifest = Get-Content "src-tauri/Cargo.toml" -Raw
+          if ($manifest -notmatch '(?m)^\\s*tauri-plugin-shell\\s*=') {
+            throw "Add tauri-plugin-shell = \"2\" to src-tauri/Cargo.toml before building the go2rtc sidecar."
+          }
+
+          if (-not (Test-Path "src-tauri/src")) {
+            throw "src-tauri/src is missing; the Tauri Rust entry point must initialize tauri-plugin-shell."
+          }
+          $rustSource = (Get-ChildItem "src-tauri/src" -Filter "*.rs" -File -Recurse | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+          if ($rustSource -notmatch 'tauri_plugin_shell::init\\s*\\(') {
+            throw "Register the shell plugin with .plugin(tauri_plugin_shell::init()) in the Tauri builder."
+          }
+
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
