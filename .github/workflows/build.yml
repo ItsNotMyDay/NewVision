@@ -48,7 +48,7 @@ jobs:
 
           $manifest = Get-Content "src-tauri/Cargo.toml" -Raw
           if ($manifest -notmatch '(?m)^\s*tauri-plugin-shell\s*=') {
-            throw "Add tauri-plugin-shell = \"2\" to src-tauri/Cargo.toml before building the go2rtc sidecar."
+            throw 'Add tauri-plugin-shell = "2" to src-tauri/Cargo.toml before building the go2rtc sidecar.'
           }
 
           if (-not (Test-Path "src-tauri/src")) {
