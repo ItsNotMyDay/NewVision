@@ -47,7 +47,7 @@ jobs:
           }
 
           $manifest = Get-Content "src-tauri/Cargo.toml" -Raw
-          if ($manifest -notmatch '(?m)^\\s*tauri-plugin-shell\\s*=') {
+          if ($manifest -notmatch '(?m)^\s*tauri-plugin-shell\s*=') {
             throw "Add tauri-plugin-shell = \"2\" to src-tauri/Cargo.toml before building the go2rtc sidecar."
           }
 
@@ -55,7 +55,7 @@ jobs:
             throw "src-tauri/src is missing; the Tauri Rust entry point must initialize tauri-plugin-shell."
           }
           $rustSource = (Get-ChildItem "src-tauri/src" -Filter "*.rs" -File -Recurse | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
-          if ($rustSource -notmatch 'tauri_plugin_shell::init\\s*\\(') {
+          if ($rustSource -notmatch 'tauri_plugin_shell::init\s*\(') {
             throw "Register the shell plugin with .plugin(tauri_plugin_shell::init()) in the Tauri builder."
           }
 
