@@ -539,6 +539,16 @@ fn open_monitor_windows(
         return Err("Выберите хотя бы один монитор".to_string());
     }
 
+    // Defensive backend guard: an empty, borderless window on the primary
+    // display can hide the dashboard and look like the application froze.
+    let has_cameras = {
+        let config = state.config.lock().map_err(lock_error)?;
+        !config.cameras.is_empty()
+    };
+    if !has_cameras {
+        return Err("Нельзя открыть экран без добавленных камер.".to_string());
+    }
+
     let main_window = app
         .get_webview_window("main")
         .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
@@ -650,7 +660,13 @@ pub fn run() {
             fs::create_dir_all(&config_dir)?;
             let config_path = config_dir.join("config.json");
             let go2rtc_config_path = config_dir.join("go2rtc.yaml");
-            let config = load_config(&config_path);
+            let mut config = load_config(&config_path);
+            if config.cameras.is_empty() && !config.selected_monitors.is_empty() {
+                config.selected_monitors.clear();
+                if let Err(error) = persist_config(&config_path, &config) {
+                    eprintln!("NewVision: could not clear stale monitor selection: {error}");
+                }
+            }
 
             app.manage(AppState {
                 config: Mutex::new(config),

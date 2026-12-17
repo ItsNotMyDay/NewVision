@@ -55,18 +55,17 @@ async function renderDashboard() {
 
   if (!didRestoreWindows) {
     didRestoreWindows = true;
-    if (snapshot.selected_monitors.length) {
+    // Never auto-open borderless monitor windows while there are no cameras.
+    if (snapshot.cameras.length > 0 && snapshot.selected_monitors.length > 0) {
       invoke('open_monitor_windows', { monitorIndices: snapshot.selected_monitors }).catch((error) => {
         notify(error?.message || String(error), 'warning');
       });
     }
   }
 
-  const selected = new Set(
-    snapshot.selected_monitors.length
-      ? snapshot.selected_monitors
-      : (monitors.length ? [0] : [])
-  );
+  // Do not preselect the primary monitor: its borderless screen window would
+  // cover the dashboard that launched it.
+  const selected = new Set(snapshot.selected_monitors);
 
   appRoot.innerHTML = `
     <div class="dashboard-shell">
@@ -102,9 +101,9 @@ async function renderDashboard() {
             <div>
               <div class="eyebrow">РАЗМЕЩЕНИЕ</div>
               <h2>Мониторы</h2>
-              <p>На каждом выбранном экране откроется отдельное окно без системной рамки.</p>
+              <p>Окна без рамки занимают весь выбранный экран. Если выбрать основной монитор, окно перекроет эту панель.</p>
             </div>
-            <button class="button button-primary" id="open-displays">Открыть выбранные экраны <span aria-hidden="true">↗</span></button>
+            <button class="button button-primary" id="open-displays" ${snapshot.cameras.length === 0 ? 'disabled title="Сначала добавьте хотя бы одну камеру"' : ''}>Открыть выбранные экраны <span aria-hidden="true">↗</span></button>
           </div>
           <div class="monitor-list" id="monitor-list">
             ${monitors.map((monitor) => `
@@ -118,7 +117,7 @@ async function renderDashboard() {
                 <span class="monitor-check">✓</span>
               </label>`).join('') || '<div class="empty-state">Мониторы не обнаружены.</div>'}
           </div>
-          <div class="panel-footnote">Раскладка каждого монитора запоминается отдельно.</div>
+          <div class="panel-footnote">${snapshot.cameras.length === 0 ? 'Сначала добавьте хотя бы одну камеру. Пустые экранные окна не открываются.' : 'Раскладка каждого монитора запоминается отдельно. Закрыть экранное окно можно кнопкой × в его верхней панели.'}</div>
         </section>
 
         <section class="panel cameras-panel">
@@ -189,6 +188,7 @@ async function renderDashboard() {
     const button = document.querySelector('#open-displays');
     button.disabled = true;
     try {
+      if (!snapshot.cameras.length) throw new Error('Сначала добавьте хотя бы одну камеру.');
       if (!selected.size) throw new Error('Выберите хотя бы один монитор.');
       const opened = await invoke('open_monitor_windows', { monitorIndices: [...selected].sort((a, b) => a - b) });
       notify(`Открыто окон: ${opened.length}`, 'success');
