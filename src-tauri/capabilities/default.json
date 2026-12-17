@@ -1,9 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Windows monitor windows and the bundled go2rtc sidecar",
+  "description": "Main window: monitor discovery, window creation and the go2rtc sidecar",
   "platforms": ["windows"],
-  "windows": ["main", "screen-*"],
+  "windows": ["main"],
   "permissions": [
     "core:window:allow-create",
     "core:window:allow-available-monitors",
