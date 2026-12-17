@@ -6,9 +6,33 @@ on:
       - main
     tags:
       - "v*"
+    paths:
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.*"
+      - "src/**"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/build.rs"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/src/**"
+      - "src-tauri/capabilities/**"
+      - "src-tauri/tauri.sidecar.conf.json"
   pull_request:
     branches:
       - main
+    paths:
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.*"
+      - "src/**"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/build.rs"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/src/**"
+      - "src-tauri/capabilities/**"
+      - "src-tauri/tauri.sidecar.conf.json"
   workflow_dispatch:
 
 permissions:
