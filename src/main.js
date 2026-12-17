@@ -513,10 +513,16 @@ async function renderScreen(screenIndex) {
     });
     tile.querySelector('.tile-remove').addEventListener('click', async (event) => {
       event.stopPropagation();
+      const previousLayout = [...layout];
       layout = layout.filter((id) => id !== camera.id);
-      await persistLayout();
-      renderGrid();
-      updateAddOptions();
+      try {
+        await persistLayout();
+        renderGrid();
+        updateAddOptions();
+      } catch (error) {
+        layout = previousLayout;
+        notify(error?.message || String(error), 'error');
+      }
     });
     return tile;
   }

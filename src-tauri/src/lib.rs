@@ -3,7 +3,10 @@ use std::{
     fs,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -115,6 +118,8 @@ struct AppState {
     config_path: PathBuf,
     go2rtc_config_path: PathBuf,
     child: Mutex<Option<CommandChild>>,
+    sidecar_running: AtomicBool,
+    shutting_down: AtomicBool,
     go2rtc_url: String,
 }
 
@@ -283,21 +288,41 @@ fn start_go2rtc(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    ensure_go2rtc_yaml(&state.go2rtc_config_path)?;
-    let config_path = state.go2rtc_config_path.to_string_lossy().to_string();
-    let command = app
-        .shell()
-        .sidecar("go2rtc")
-        .map_err(|e| format!("Не удалось найти встроенный sidecar go2rtc: {e}"))?
-        .args(["-config".to_string(), config_path])
-        .set_process_group(true)
-        .kill_on_drop(true);
+    // Only one supervisor/startup path may spawn the bundled relay.
+    if state
+        .sidecar_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
 
-    let (mut events, child) = command
-        .spawn()
-        .map_err(|e| format!("Не удалось запустить go2rtc sidecar: {e}"))?;
+    let spawn_result = (|| {
+        ensure_go2rtc_yaml(&state.go2rtc_config_path)?;
+        let config_path = state.go2rtc_config_path.to_string_lossy().to_string();
+        let command = app
+            .shell()
+            .sidecar("go2rtc")
+            .map_err(|e| format!("Не удалось найти встроенный sidecar go2rtc: {e}"))?
+            .args(["-config".to_string(), config_path])
+            .set_process_group(true)
+            .kill_on_drop(true);
+
+        command
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить go2rtc sidecar: {e}"))
+    })();
+
+    let (mut events, child) = match spawn_result {
+        Ok(result) => result,
+        Err(error) => {
+            state.sidecar_running.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+    };
     *state.child.lock().map_err(lock_error)? = Some(child);
 
+    let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events.recv().await {
             match event {
@@ -315,11 +340,37 @@ fn start_go2rtc(app: &AppHandle) -> Result<(), String> {
                 _ => {}
             }
         }
+
+        // The supervisor observes this flag and starts a fresh process.
+        let state = app_handle.state::<AppState>();
+        state.sidecar_running.store(false, Ordering::SeqCst);
+        if let Ok(mut child) = state.child.lock() {
+            child.take();
+        }
     });
 
     let app_handle = app.clone();
     thread::spawn(move || sync_saved_cameras(app_handle));
     Ok(())
+}
+
+fn supervise_go2rtc(app: AppHandle) {
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(3));
+        let state = app.state::<AppState>();
+
+        if state.shutting_down.load(Ordering::SeqCst) {
+            break;
+        }
+        if relay_is_ready(&state.go2rtc_url) {
+            continue;
+        }
+        if !state.sidecar_running.load(Ordering::SeqCst) {
+            if let Err(error) = start_go2rtc(&app) {
+                eprintln!("NewVision: automatic go2rtc restart failed: {error}");
+            }
+        }
+    });
 }
 
 fn to_monitor_dto(index: usize, monitor: &tauri::window::Monitor) -> MonitorDto {
@@ -606,12 +657,15 @@ pub fn run() {
                 config_path,
                 go2rtc_config_path,
                 child: Mutex::new(None),
+                sidecar_running: AtomicBool::new(false),
+                shutting_down: AtomicBool::new(false),
                 go2rtc_url: GO2RTC_BASE_URL.to_string(),
             });
 
             if let Err(error) = start_go2rtc(app.handle()) {
                 eprintln!("NewVision: {error}");
             }
+            supervise_go2rtc(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -628,6 +682,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
+                    state.shutting_down.store(true, Ordering::SeqCst);
                     if let Ok(mut child) = state.child.lock() {
                         if let Some(process) = child.take() {
                             let _ = process.kill();
