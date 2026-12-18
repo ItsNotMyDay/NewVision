@@ -339,7 +339,8 @@ async function renderDashboard() {
       pendingMonitorInput?.closest('.monitor-option')?.classList.add('is-selected');
       if (pendingMonitorInput) {
         pendingMonitorInput.checked = true;
-        pendingMonitorInput.closest('.monitor-option')?.querySelector('.monitor-check').textContent = '● Активен';
+        const status = pendingMonitorInput.closest('.monitor-option')?.querySelector('.monitor-check');
+        if (status) status.textContent = '● Активен';
       }
       chooserDialog.close();
       notify('Полноэкранная видеосетка открыта', 'success');
