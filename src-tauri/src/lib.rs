@@ -32,6 +32,7 @@ struct AppConfig {
     groups: Vec<CameraGroup>,
     layouts: HashMap<String, Vec<String>>,
     qualities: HashMap<String, HashMap<String, String>>,
+    display_names: HashMap<String, String>,
     selected_monitors: Vec<usize>,
 }
 
@@ -43,6 +44,7 @@ impl Default for AppConfig {
             groups: Vec::new(),
             layouts: HashMap::new(),
             qualities: HashMap::new(),
+            display_names: HashMap::new(),
             selected_monitors: Vec::new(),
         }
     }
@@ -122,6 +124,7 @@ struct AppSnapshot {
 struct MonitorDto {
     index: usize,
     name: String,
+    display_name: String,
     x: i32,
     y: i32,
     width: u32,
@@ -389,15 +392,27 @@ fn supervise_go2rtc(app: AppHandle) {
     });
 }
 
-fn to_monitor_dto(index: usize, monitor: &tauri::window::Monitor) -> MonitorDto {
+fn to_monitor_dto(
+    index: usize,
+    monitor: &tauri::window::Monitor,
+    display_names: &HashMap<String, String>,
+) -> MonitorDto {
     let position = monitor.position();
     let size = monitor.size();
+    let name = monitor
+        .name()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| format!("Монитор {}", index + 1));
+    let display_name = display_names
+        .get(&index.to_string())
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| name.clone());
+
     MonitorDto {
         index,
-        name: monitor
-            .name()
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| format!("Монитор {}", index + 1)),
+        name,
+        display_name,
         x: position.x,
         y: position.y,
         width: size.width,
@@ -407,7 +422,10 @@ fn to_monitor_dto(index: usize, monitor: &tauri::window::Monitor) -> MonitorDto 
 }
 
 #[tauri::command]
-fn list_monitors(app: AppHandle) -> Result<Vec<MonitorDto>, String> {
+fn list_monitors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<MonitorDto>, String> {
     let window = app
         .get_webview_window("main")
         .or_else(|| app.webview_windows().into_values().next())
@@ -415,13 +433,134 @@ fn list_monitors(app: AppHandle) -> Result<Vec<MonitorDto>, String> {
 
     let monitors = window
         .available_monitors()
-        .map_err(|e| format!("Не удалось получить список мониторов: {e}"))?;
+        .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+    let display_names = state.config.lock().map_err(lock_error)?.display_names.clone();
 
     Ok(monitors
         .iter()
         .enumerate()
-        .map(|(index, monitor)| to_monitor_dto(index, monitor))
+        .map(|(index, monitor)| to_monitor_dto(index, monitor, &display_names))
         .collect())
+}
+
+#[tauri::command]
+fn rename_monitor_display(
+    monitor_index: usize,
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
+    let monitors = window.available_monitors()
+        .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+    if monitor_index >= monitors.len() {
+        return Err("Выбранный монитор больше не доступен".to_string());
+    }
+
+    let clean_name = name.trim();
+    if clean_name.chars().count() > 80 {
+        return Err("Название дисплея не должно быть длиннее 80 символов".to_string());
+    }
+
+    let mut config = state.config.lock().map_err(lock_error)?;
+    let previous = config.clone();
+    if clean_name.is_empty() {
+        config.display_names.remove(&monitor_index.to_string());
+    } else {
+        config.display_names.insert(monitor_index.to_string(), clean_name.to_string());
+    }
+    if let Err(error) = persist_config(&state.config_path, &config) {
+        *config = previous;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_monitor_display_label(
+    monitor_index: usize,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
+    let monitors = window.available_monitors()
+        .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+    let monitor = monitors.get(monitor_index)
+        .ok_or_else(|| "Выбранный монитор больше не доступен".to_string())?;
+
+    let hardware_name = monitor.name()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| format!("Монитор {}", monitor_index + 1));
+    let config = state.config.lock().map_err(lock_error)?;
+    Ok(config.display_names
+        .get(&monitor_index.to_string())
+        .filter(|value| !value.trim().is_empty())
+        .cloned()
+        .unwrap_or(hardware_name))
+}
+
+#[tauri::command]
+async fn identify_monitors(app: AppHandle) -> Result<usize, String> {
+    let main_window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
+    let monitors = main_window.available_monitors()
+        .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+    let mut created = 0usize;
+
+    for (index, monitor) in monitors.iter().enumerate() {
+        let label = format!("identify-{index}");
+        if let Some(previous) = app.get_webview_window(&label) {
+            let _ = previous.close();
+        }
+
+        let scale = monitor.scale_factor().max(1.0);
+        let popup_width = (420.0 * scale).round() as u32;
+        let popup_height = (104.0 * scale).round() as u32;
+        let margin = (24.0 * scale).round() as i32;
+        let position = monitor.position();
+        let size = monitor.size();
+        let x = position.x + size.width as i32 - popup_width as i32 - margin;
+        let y = position.y + size.height as i32 - popup_height as i32 - margin;
+
+        let overlay = WebviewWindowBuilder::new(
+            &app,
+            &label,
+            WebviewUrl::App("index.html".into()),
+        )
+        .title(format!("NewVision — определение дисплея {}", index + 1))
+        .decorations(false)
+        .resizable(false)
+        .focused(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .transparent(true)
+        .no_redirection_bitmap(true)
+        .shadow(false)
+        .position(x as f64 / scale, y as f64 / scale)
+        .inner_size(popup_width as f64 / scale, popup_height as f64 / scale)
+        .build()
+        .map_err(|e| format!("Не удалось создать метку дисплея {}: {e}", index + 1))?;
+
+        overlay.set_position(PhysicalPosition::new(x, y))
+            .map_err(|e| format!("Не удалось разместить метку дисплея {}: {e}", index + 1))?;
+        overlay.set_size(PhysicalSize::new(popup_width, popup_height))
+            .map_err(|e| format!("Не удалось изменить размер метки дисплея {}: {e}", index + 1))?;
+        overlay.show()
+            .map_err(|e| format!("Не удалось показать метку дисплея {}: {e}", index + 1))?;
+
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(5));
+            let _ = overlay.close();
+        });
+        created += 1;
+    }
+
+    Ok(created)
 }
 
 #[tauri::command]
@@ -933,6 +1072,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_monitors,
+            rename_monitor_display,
+            get_monitor_display_label,
+            identify_monitors,
             get_app_snapshot,
             add_camera,
             add_group,

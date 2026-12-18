@@ -3,7 +3,7 @@
   "identifier": "screen-windows",
   "description": "Monitor windows: window positioning and fullscreen only",
   "platforms": ["windows"],
-  "windows": ["screen-*"],
+  "windows": ["screen-*", "identify-*"],
   "permissions": [
     "core:window:allow-set-position",
     "core:window:allow-set-size",

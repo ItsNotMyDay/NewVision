@@ -32,6 +32,9 @@ async function boot() {
     if (label.startsWith('screen-')) {
       const screenIndex = Number(label.slice('screen-'.length));
       await renderScreen(Number.isFinite(screenIndex) ? screenIndex : 0);
+    } else if (label.startsWith('identify-')) {
+      const monitorIndex = Number(label.slice('identify-'.length));
+      await renderDisplayIdentification(Number.isFinite(monitorIndex) ? monitorIndex : 0);
     } else {
       await renderDashboard();
     }
@@ -109,7 +112,6 @@ async function renderDashboard() {
             <span class="status-dot"></span>
             ${snapshot.relay_ready ? 'Видеосервер активен' : 'Видеосервер недоступен'}
           </div>
-          <button class="button button-primary" id="open-camera-modal"><span class="button-plus">＋</span> Добавить камеру</button>
         </div>
       </header>
 
@@ -131,20 +133,26 @@ async function renderDashboard() {
             <div>
               <div class="eyebrow">ЭКРАНЫ</div>
               <h2>Мониторы</h2>
-              <p>Отметьте монитор, чтобы сразу выбрать камеры и открыть видеосетку на весь экран.</p>
+              <p>Отметьте монитор, чтобы выбрать камеры. Можно переименовать дисплеи или определить, где какой экран расположен.</p>
             </div>
+            <button class="button button-secondary button-compact" id="identify-displays" type="button">◎ Определить Дисплеи</button>
           </div>
           <div class="monitor-list" id="monitor-list">
             ${monitors.map((monitor) => `
-              <label class="monitor-option ${selected.has(monitor.index) ? 'is-selected' : ''}">
-                <input type="checkbox" data-monitor-index="${monitor.index}" ${selected.has(monitor.index) ? 'checked' : ''} ${snapshot.cameras.length === 0 ? 'disabled' : ''} />
-                <span class="monitor-glyph"><span></span></span>
-                <span class="monitor-copy">
-                  <strong>${escapeHtml(monitor.name)}</strong>
-                  <small>${monitor.width} × ${monitor.height} · ${Math.round(monitor.scale_factor * 100)}%</small>
-                </span>
-                <span class="monitor-check">${selected.has(monitor.index) ? '● Активен' : 'Открыть'}</span>
-              </label>`).join('') || '<div class="empty-state">Мониторы не обнаружены.</div>'}
+              <div class="monitor-option ${selected.has(monitor.index) ? 'is-selected' : ''}">
+                <input id="monitor-toggle-${monitor.index}" type="checkbox" data-monitor-index="${monitor.index}" ${selected.has(monitor.index) ? 'checked' : ''} ${snapshot.cameras.length === 0 ? 'disabled' : ''} />
+                <label class="monitor-option-label" for="monitor-toggle-${monitor.index}">
+                  <span class="monitor-glyph"><span></span></span>
+                  <span class="monitor-copy">
+                    <strong data-monitor-display-name>${escapeHtml(monitor.display_name || monitor.name)}</strong>
+                    <small>${escapeHtml(monitor.name)} · ${monitor.width} × ${monitor.height} · ${Math.round(monitor.scale_factor * 100)}%</small>
+                  </span>
+                </label>
+                <div class="monitor-option-actions">
+                  <button class="text-button" type="button" data-rename-monitor="${monitor.index}" data-monitor-name="${escapeHtml(monitor.display_name || monitor.name)}">Переименовать</button>
+                  <span class="monitor-check">${selected.has(monitor.index) ? '● Активен' : 'Открыть'}</span>
+                </div>
+              </div>`).join('') || '<div class="empty-state">Мониторы не обнаружены.</div>'}
           </div>
           <div class="panel-footnote">${snapshot.cameras.length === 0 ? 'Сначала добавьте хотя бы одну камеру.' : 'Чтобы закрыть экран, снимите отметку с соответствующего монитора. На экране нет общей панели управления — только видеосетка.'}</div>
         </section>
@@ -158,6 +166,7 @@ async function renderDashboard() {
             </div>
             <div class="library-actions">
               <span class="subtle-counter">${snapshot.cameras.length} камер</span>
+              <button class="button button-secondary button-compact" id="open-camera-modal" type="button">＋ Добавить камеру</button>
               <button class="button button-secondary button-compact" id="create-group-button" type="button">＋ Новая группа</button>
             </div>
           </div>
@@ -165,7 +174,7 @@ async function renderDashboard() {
         </section>
 
         <footer class="dashboard-footer">
-          <span>NewVision 0.1.3</span>
+          <span>NewVision 0.1.4</span>
           <span>Потоки: RTSP → go2rtc → WebRTC / MSE</span>
           <button class="text-button" id="refresh-state" type="button">Обновить статус</button>
         </footer>
@@ -285,6 +294,42 @@ async function renderDashboard() {
     refreshChooserState();
     chooserDialog.showModal();
   }
+
+  document.querySelector('#identify-displays').addEventListener('click', async () => {
+    const button = document.querySelector('#identify-displays');
+    button.disabled = true;
+    try {
+      const count = await invoke('identify_monitors');
+      notify(`Показаны метки на дисплеях: ${count}`, 'success');
+    } catch (error) {
+      notify(error?.message || String(error), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  document.querySelectorAll('[data-rename-monitor]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      const monitorIndex = Number(button.dataset.renameMonitor);
+      const currentName = button.dataset.monitorName || '';
+      const name = window.prompt('Название дисплея (пустое поле сбросит имя):', currentName);
+      if (name === null) return;
+      try {
+        await invoke('rename_monitor_display', { monitorIndex, name: name.trim() });
+        const monitor = monitors.find((item) => item.index === monitorIndex);
+        if (monitor) {
+          monitor.display_name = name.trim() || monitor.name;
+          button.dataset.monitorName = monitor.display_name;
+          const row = button.closest('.monitor-option');
+          const title = row?.querySelector('[data-monitor-display-name]');
+          if (title) title.textContent = monitor.display_name;
+        }
+        notify('Название дисплея сохранено', 'success');
+      } catch (error) {
+        notify(error?.message || String(error), 'error');
+      }
+    });
+  });
 
   document.querySelectorAll('[data-monitor-index]').forEach((input) => {
     input.addEventListener('change', async () => {
@@ -433,53 +478,113 @@ async function renderDashboard() {
     });
   });
 
-  let draggedCameraId = null;
-  document.querySelectorAll('[data-camera-id]').forEach((row) => {
-    row.addEventListener('dragstart', (event) => {
-      draggedCameraId = row.dataset.cameraId;
-      row.classList.add('is-dragging');
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', draggedCameraId);
-    });
-    row.addEventListener('dragend', () => {
-      draggedCameraId = null;
-      row.classList.remove('is-dragging');
-      document.querySelectorAll('.drop-zone').forEach((zone) => zone.classList.remove('is-drop-target'));
-    });
-  });
+  let pointerDrag = null;
 
-  document.querySelectorAll('[data-drop-zone]').forEach((zone) => {
-    zone.addEventListener('dragover', (event) => {
-      if (!draggedCameraId) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      zone.classList.add('is-drop-target');
+  function clearPointerDragStyles() {
+    document.body.classList.remove('is-camera-dragging');
+    document.querySelectorAll('.camera-row, .drop-zone').forEach((node) => {
+      node.classList.remove('is-dragging', 'drop-before', 'drop-after', 'is-drop-target');
     });
-    zone.addEventListener('dragleave', (event) => {
-      if (!zone.contains(event.relatedTarget)) zone.classList.remove('is-drop-target');
-    });
-    zone.addEventListener('drop', async (event) => {
-      event.preventDefault();
-      zone.classList.remove('is-drop-target');
-      const cameraId = draggedCameraId || event.dataTransfer.getData('text/plain');
-      if (!cameraId) return;
-      const rows = [...zone.querySelectorAll('[data-camera-id]')].filter((row) => row.dataset.cameraId !== cameraId);
-      const targetRow = event.target.closest('[data-camera-id]');
-      let targetIndex = rows.length;
-      if (targetRow && rows.includes(targetRow)) {
-        const bounds = targetRow.getBoundingClientRect();
-        targetIndex = rows.indexOf(targetRow) + (event.clientY > bounds.top + bounds.height / 2 ? 1 : 0);
+  }
+
+  async function finishPointerDrag(event) {
+    if (!pointerDrag || pointerDrag.pointerId !== event.pointerId) return;
+    const drag = pointerDrag;
+    pointerDrag = null;
+
+    let dropZone = null;
+    let targetRow = null;
+    let targetIndex = 0;
+    if (drag.started) {
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      dropZone = hit?.closest('[data-drop-zone]') || null;
+      targetRow = hit?.closest('[data-camera-id]') || null;
+
+      if (dropZone && targetRow?.dataset.cameraId === drag.cameraId) {
+        dropZone = null;
       }
+
+      if (dropZone) {
+        const destinationRows = [...dropZone.querySelectorAll('.group-camera-list > [data-camera-id]')]
+          .filter((row) => row.dataset.cameraId !== drag.cameraId);
+        targetIndex = destinationRows.length;
+
+        if (targetRow && destinationRows.includes(targetRow)) {
+          const bounds = targetRow.getBoundingClientRect();
+          const insertAfter = event.clientY >= bounds.top + bounds.height / 2;
+          targetIndex = destinationRows.indexOf(targetRow) + (insertAfter ? 1 : 0);
+        }
+      }
+    }
+
+    clearPointerDragStyles();
+    if (!drag.started || !dropZone) return;
+
+    try {
+      await invoke('move_camera', {
+        cameraId: drag.cameraId,
+        targetGroupId: dropZone.dataset.dropGroup || null,
+        targetIndex
+      });
+      await renderDashboard();
+    } catch (error) {
+      notify(error?.message || String(error), 'error');
+    }
+  }
+
+  document.querySelectorAll('[data-camera-drag-handle]').forEach((handle) => {
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const row = handle.closest('[data-camera-id]');
+      if (!row) return;
+
+      event.preventDefault();
+      pointerDrag = {
+        pointerId: event.pointerId,
+        cameraId: row.dataset.cameraId,
+        row,
+        startX: event.clientX,
+        startY: event.clientY,
+        started: false
+      };
       try {
-        await invoke('move_camera', {
-          cameraId,
-          targetGroupId: zone.dataset.dropGroup || null,
-          targetIndex
-        });
-        await renderDashboard();
-      } catch (error) {
-        notify(error?.message || String(error), 'error');
+        handle.setPointerCapture(event.pointerId);
+      } catch { /* Pointer capture is best-effort; pointer events still work. */ }
+    });
+
+    handle.addEventListener('pointermove', (event) => {
+      if (!pointerDrag || pointerDrag.pointerId !== event.pointerId) return;
+      const drag = pointerDrag;
+      if (!drag.started && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 5) {
+        drag.started = true;
+        drag.row.classList.add('is-dragging');
+        document.body.classList.add('is-camera-dragging');
       }
+      if (!drag.started) return;
+
+      event.preventDefault();
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const zone = hit?.closest('[data-drop-zone]') || null;
+      document.querySelectorAll('.drop-zone').forEach((node) => node.classList.toggle('is-drop-target', node === zone));
+      document.querySelectorAll('.camera-row').forEach((node) => node.classList.remove('drop-before', 'drop-after'));
+
+      const targetRow = hit?.closest('[data-camera-id]');
+      if (zone && targetRow && targetRow !== drag.row && zone.contains(targetRow)) {
+        const bounds = targetRow.getBoundingClientRect();
+        targetRow.classList.add(event.clientY < bounds.top + bounds.height / 2 ? 'drop-before' : 'drop-after');
+      }
+    });
+
+    handle.addEventListener('pointerup', (event) => { void finishPointerDrag(event); });
+    handle.addEventListener('pointercancel', (event) => {
+      if (pointerDrag?.pointerId !== event.pointerId) return;
+      pointerDrag = null;
+      clearPointerDragStyles();
+    });
+    handle.addEventListener('lostpointercapture', (event) => {
+      if (pointerDrag?.pointerId !== event.pointerId) return;
+      pointerDrag = null;
+      clearPointerDragStyles();
     });
   });
 
@@ -508,10 +613,21 @@ async function renderDashboard() {
   });
 }
 
+async function renderDisplayIdentification(monitorIndex) {
+  const displayName = await invoke('get_monitor_display_label', { monitorIndex });
+  appRoot.innerHTML = `
+    <main class="display-id-shell">
+      <div class="display-id-badge">
+        <span>ДИСПЛЕЙ ${monitorIndex + 1}</span>
+        <strong>${escapeHtml(displayName)}</strong>
+      </div>
+    </main>`;
+}
+
 function cameraRow(camera) {
   return `
-    <article class="camera-row" draggable="true" data-camera-id="${escapeHtml(camera.id)}">
-      <span class="camera-drag-handle" title="Перетащить">⠿</span>
+    <article class="camera-row" data-camera-id="${escapeHtml(camera.id)}">
+      <button class="camera-drag-handle" type="button" data-camera-drag-handle aria-label="Перетащить камеру" title="Перетащить">⠿</button>
       <div class="camera-device-icon">◎</div>
       <div class="camera-main-copy">
         <strong>${escapeHtml(camera.name)}</strong>
