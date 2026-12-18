@@ -1,6 +1,6 @@
 [package]
 name = "newvision"
-version = "0.1.2"
+version = "0.1.3"
 description = "NewVision IP camera monitor"
 authors = ["NewVision"]
 edition = "2021"

@@ -29,7 +29,9 @@ const GO2RTC_API_TIMEOUT: Duration = Duration::from_secs(2);
 struct AppConfig {
     version: u32,
     cameras: Vec<Camera>,
+    groups: Vec<CameraGroup>,
     layouts: HashMap<String, Vec<String>>,
+    qualities: HashMap<String, HashMap<String, String>>,
     selected_monitors: Vec<usize>,
 }
 
@@ -38,10 +40,18 @@ impl Default for AppConfig {
         Self {
             version: 1,
             cameras: Vec::new(),
+            groups: Vec::new(),
             layouts: HashMap::new(),
+            qualities: HashMap::new(),
             selected_monitors: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CameraGroup {
+    id: String,
+    name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +60,8 @@ struct Camera {
     name: String,
     ip: String,
     port: u16,
+    #[serde(default)]
+    group_id: Option<String>,
     // RTSP credentials are stored in the user's app_config_dir/config.json.
     // They are deliberately never sent back to the frontend.
     password: String,
@@ -69,6 +81,7 @@ struct CameraDto {
     name: String,
     ip: String,
     port: u16,
+    group_id: Option<String>,
     low_stream: String,
     high_stream: String,
 }
@@ -80,6 +93,7 @@ impl From<&Camera> for CameraDto {
             name: camera.name.clone(),
             ip: camera.ip.clone(),
             port: camera.port,
+            group_id: camera.group_id.clone(),
             low_stream: stream_name(&camera.id, "low"),
             high_stream: stream_name(&camera.id, "high"),
         }
@@ -96,7 +110,9 @@ struct AddCameraResult {
 #[derive(Debug, Serialize)]
 struct AppSnapshot {
     cameras: Vec<CameraDto>,
+    groups: Vec<CameraGroup>,
     layouts: HashMap<String, Vec<String>>,
+    qualities: HashMap<String, HashMap<String, String>>,
     selected_monitors: Vec<usize>,
     go2rtc_url: String,
     relay_ready: bool,
@@ -415,7 +431,9 @@ fn get_app_snapshot(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
 
     Ok(AppSnapshot {
         cameras,
+        groups: config.groups,
         layouts: config.layouts,
+        qualities: config.qualities,
         selected_monitors: config.selected_monitors,
         go2rtc_url: state.go2rtc_url.clone(),
         relay_ready: relay_is_ready(&state.go2rtc_url),
@@ -446,6 +464,7 @@ fn add_camera(input: AddCameraInput, state: State<'_, AppState>) -> Result<AddCa
         name: name.to_string(),
         ip: ip.to_string(),
         port: input.port,
+        group_id: None,
         password: input.password,
     };
 
@@ -475,6 +494,123 @@ fn add_camera(input: AddCameraInput, state: State<'_, AppState>) -> Result<AddCa
     })
 }
 
+
+#[tauri::command]
+fn add_group(name: String, state: State<'_, AppState>) -> Result<CameraGroup, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Укажите название группы".to_string());
+    }
+    if name.chars().count() > 80 {
+        return Err("Название группы не должно быть длиннее 80 символов".to_string());
+    }
+
+    let group = CameraGroup {
+        id: Uuid::new_v4().simple().to_string(),
+        name: name.to_string(),
+    };
+    let mut config = state.config.lock().map_err(lock_error)?;
+    let previous = config.clone();
+    config.groups.push(group.clone());
+    if let Err(error) = persist_config(&state.config_path, &config) {
+        *config = previous;
+        return Err(error);
+    }
+    Ok(group)
+}
+
+#[tauri::command]
+fn rename_group(
+    group_id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Укажите название группы".to_string());
+    }
+    if name.chars().count() > 80 {
+        return Err("Название группы не должно быть длиннее 80 символов".to_string());
+    }
+
+    let mut config = state.config.lock().map_err(lock_error)?;
+    let previous = config.clone();
+    let group = config.groups.iter_mut()
+        .find(|group| group.id == group_id)
+        .ok_or_else(|| "Группа не найдена".to_string())?;
+    group.name = name.to_string();
+    if let Err(error) = persist_config(&state.config_path, &config) {
+        *config = previous;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn move_camera(
+    camera_id: String,
+    target_group_id: Option<String>,
+    target_index: usize,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut config = state.config.lock().map_err(lock_error)?;
+    if let Some(group_id) = target_group_id.as_ref() {
+        if !config.groups.iter().any(|group| &group.id == group_id) {
+            return Err("Целевая группа больше не существует".to_string());
+        }
+    }
+
+    let previous = config.clone();
+    let current_index = config.cameras.iter()
+        .position(|camera| camera.id == camera_id)
+        .ok_or_else(|| "Камера не найдена".to_string())?;
+    let mut camera = config.cameras.remove(current_index);
+    camera.group_id = target_group_id.clone();
+
+    let target_positions: Vec<usize> = config.cameras.iter()
+        .enumerate()
+        .filter_map(|(index, item)| (item.group_id.as_ref() == target_group_id.as_ref()).then_some(index))
+        .collect();
+    let insertion_index = if target_index < target_positions.len() {
+        target_positions[target_index]
+    } else {
+        target_positions.last().map(|index| index + 1).unwrap_or(config.cameras.len())
+    };
+    config.cameras.insert(insertion_index, camera);
+
+    if let Err(error) = persist_config(&state.config_path, &config) {
+        *config = previous;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_screen_quality(
+    screen_index: usize,
+    camera_id: String,
+    quality: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if quality != "low" && quality != "high" {
+        return Err("Неизвестный вариант видеопотока".to_string());
+    }
+    let mut config = state.config.lock().map_err(lock_error)?;
+    if !config.cameras.iter().any(|camera| camera.id == camera_id) {
+        return Err("Камера больше не существует".to_string());
+    }
+    let previous = config.clone();
+    config.qualities
+        .entry(screen_index.to_string())
+        .or_default()
+        .insert(camera_id, quality);
+    if let Err(error) = persist_config(&state.config_path, &config) {
+        *config = previous;
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn delete_camera(camera_id: String, state: State<'_, AppState>) -> Result<(), String> {
     let camera_id = camera_id.trim().to_string();
@@ -488,6 +624,9 @@ fn delete_camera(camera_id: String, state: State<'_, AppState>) -> Result<(), St
         config.cameras.retain(|camera| camera.id != camera_id);
         for camera_ids in config.layouts.values_mut() {
             camera_ids.retain(|id| id != &camera_id);
+        }
+        for screen_qualities in config.qualities.values_mut() {
+            screen_qualities.remove(&camera_id);
         }
         if let Err(error) = persist_config(&state.config_path, &config) {
             *config = previous;
@@ -623,7 +762,7 @@ async fn open_monitor_windows(
             )
             .title(format!("NewVision — экран {}", index + 1))
             .decorations(false)
-            .resizable(true)
+            .resizable(false)
             .position(0.0, 0.0)
             .inner_size(
                 size.width as f64 / monitor.scale_factor(),
@@ -646,6 +785,114 @@ async fn open_monitor_windows(
 
     Ok(labels)
 }
+
+
+#[tauri::command]
+async fn open_monitor_window(
+    app: AppHandle,
+    monitor_index: usize,
+    camera_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if camera_ids.is_empty() {
+        return Err("Выберите хотя бы одну камеру или группу".to_string());
+    }
+
+    let main_window = app.get_webview_window("main")
+        .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
+    let monitors = main_window.available_monitors()
+        .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+    let monitor = monitors.get(monitor_index)
+        .ok_or_else(|| format!("Монитор с индексом {monitor_index} больше недоступен"))?;
+
+    {
+        let mut config = state.config.lock().map_err(lock_error)?;
+        let known_ids: Vec<String> = config.cameras.iter().map(|camera| camera.id.clone()).collect();
+        let mut unique = Vec::new();
+        for camera_id in camera_ids {
+            if !known_ids.iter().any(|known| known == &camera_id) {
+                return Err("Одна из выбранных камер больше не существует".to_string());
+            }
+            if !unique.contains(&camera_id) {
+                unique.push(camera_id);
+            }
+        }
+        if unique.is_empty() {
+            return Err("Выберите хотя бы одну камеру или группу".to_string());
+        }
+
+        let previous = config.clone();
+        config.layouts.insert(monitor_index.to_string(), unique);
+        if !config.selected_monitors.contains(&monitor_index) {
+            config.selected_monitors.push(monitor_index);
+            config.selected_monitors.sort_unstable();
+        }
+        if let Err(error) = persist_config(&state.config_path, &config) {
+            *config = previous;
+            return Err(error);
+        }
+    }
+
+    let label = format!("screen-{monitor_index}");
+    let position = monitor.position();
+    let size = monitor.size();
+    let physical_position = PhysicalPosition::new(position.x, position.y);
+    let physical_size = PhysicalSize::new(size.width, size.height);
+
+    if let Some(window) = app.get_webview_window(&label) {
+        window.set_position(physical_position)
+            .map_err(|e| format!("Не удалось переместить окно {label}: {e}"))?;
+        window.set_size(physical_size)
+            .map_err(|e| format!("Не удалось изменить размер окна {label}: {e}"))?;
+        window.show().map_err(|e| format!("Не удалось показать окно {label}: {e}"))?;
+        let _ = window.set_focus();
+    } else {
+        let window = WebviewWindowBuilder::new(
+            &app,
+            &label,
+            WebviewUrl::App("index.html".into()),
+        )
+        .title(format!("NewVision — экран {}", monitor_index + 1))
+        .decorations(false)
+        .resizable(false)
+        .position(0.0, 0.0)
+        .inner_size(
+            size.width as f64 / monitor.scale_factor(),
+            size.height as f64 / monitor.scale_factor(),
+        )
+        .build()
+        .map_err(|e| format!("Не удалось создать окно {label}: {e}"))?;
+        window.set_position(physical_position)
+            .map_err(|e| format!("Не удалось переместить окно {label}: {e}"))?;
+        window.set_size(physical_size)
+            .map_err(|e| format!("Не удалось изменить размер окна {label}: {e}"))?;
+        window.show().map_err(|e| format!("Не удалось показать окно {label}: {e}"))?;
+    }
+
+    Ok(label)
+}
+
+#[tauri::command]
+fn close_monitor_window(
+    app: AppHandle,
+    monitor_index: usize,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    {
+        let mut config = state.config.lock().map_err(lock_error)?;
+        let previous = config.clone();
+        config.selected_monitors.retain(|index| *index != monitor_index);
+        if let Err(error) = persist_config(&state.config_path, &config) {
+            *config = previous;
+            return Err(error);
+        }
+    }
+    if let Some(window) = app.get_webview_window(&format!("screen-{monitor_index}")) {
+        window.close().map_err(|e| format!("Не удалось закрыть экран: {e}"))?;
+    }
+    Ok(())
+}
+
 
 #[tauri::command]
 fn go2rtc_status(state: State<'_, AppState>) -> bool {
@@ -688,8 +935,14 @@ pub fn run() {
             list_monitors,
             get_app_snapshot,
             add_camera,
+            add_group,
+            rename_group,
+            move_camera,
             delete_camera,
             save_screen_layout,
+            save_screen_quality,
+            open_monitor_window,
+            close_monitor_window,
             open_monitor_windows,
             go2rtc_status
         ])
