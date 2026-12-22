@@ -1145,6 +1145,8 @@ fn go2rtc_status(state: State<'_, AppState>) -> bool {
 pub fn maybe_run_wayland_overlay_helper() {
     #[cfg(target_os = "linux")]
     {
+        use std::io::Write;
+
         let mut args = std::env::args().skip(1);
         if args.next().as_deref() == Some("--newvision-wayland-overlay") {
             let payload = args.next().unwrap_or_default();
