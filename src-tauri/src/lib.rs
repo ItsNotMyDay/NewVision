@@ -438,7 +438,7 @@ fn list_monitors(
     let monitors = window
         .available_monitors()
         .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
-    let display_names = _state.config.lock().map_err(lock_error)?.display_names.clone();
+    let display_names = state.config.lock().map_err(lock_error)?.display_names.clone();
 
     Ok(monitors
         .iter()
@@ -590,7 +590,7 @@ async fn identify_monitors(
     // Use real layer-shell surfaces bound to wl_output instead of xdg_toplevel windows.
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        let display_names = state.config.lock().map_err(lock_error)?.display_names.clone();
+        let display_names = _state.config.lock().map_err(lock_error)?.display_names.clone();
         let mut specs = Vec::with_capacity(monitors.len());
         for (index, monitor) in monitors.iter().enumerate() {
             let output_name = monitor.name()
