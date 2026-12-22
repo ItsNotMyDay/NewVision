@@ -13,7 +13,7 @@ use fontdue::{Font, FontSettings};
 use serde::{Deserialize, Serialize};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_registry, output::{OutputHandler, OutputState},
+    delegate_registry, output::{OutputHandler, OutputInfo, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     shell::{
