@@ -56,7 +56,7 @@ npm run icons
 npm run tauri dev
 ```
 
-Linux-скрипт скачивает официальный `go2rtc_linux_amd64`, проверяет SHA-256 по метаданным GitHub Release и сохраняет бинарник как `src-tauri/binaries/go2rtc-x86_64-unknown-linux-gnu`. Для меток дисплеев в Wayland используется отдельный режим запуска того же исполняемого файла с `smithay-client-toolkit`; отдельный sidecar не требуется. Нужен композитор с поддержкой `zwlr_layer_shell_v1` и установленный системный шрифт (например, DejaVu Sans).
+Linux-скрипт скачивает официальный `go2rtc_linux_amd64`, проверяет SHA-256 по метаданным GitHub Release и сохраняет бинарник как `src-tauri/binaries/go2rtc-x86_64-unknown-linux-gnu`. Для меток дисплеев в Wayland используется отдельный режим запуска того же исполняемого файла с `smithay-client-toolkit`; сопоставление мониторов выполняется по connector-имени, описанию EDID и модели выхода. Отдельный sidecar не требуется. Нужен композитор с поддержкой `zwlr_layer_shell_v1` и установленный системный шрифт (например, DejaVu Sans).
 
 ## Сборка
 
@@ -88,7 +88,7 @@ AppImage настраивается с включением мультимеди
 Workflow `.github/workflows/build.yml` собирает Windows x64 (NSIS/MSI) и Linux x86_64 (AppImage).
 
 - Push и pull request с изменениями исходников запускают обе сборки; установщики и AppImage сохраняются как workflow artifacts.
-- Push тега вида `v0.1.5` создаёт Draft GitHub Release с Windows-установщиками и Linux AppImage.
+- Push тега вида `v0.1.7` создаёт Draft GitHub Release с Windows-установщиками и Linux AppImage.
 - `workflow_dispatch` позволяет запустить сборку вручную.
 
 Linux sidecar скачивается из официального релиза AlexxIT/go2rtc и проверяется по SHA-256 до включения в приложение. Бинарные sidecar-файлы не хранятся в Git.
@@ -118,4 +118,4 @@ Linux sidecar скачивается из официального релиза 
 - Если go2rtc не запускается, повторно выполните соответствующую команду загрузки sidecar и проверьте его наличие в `src-tauri/binaries/`.
 - Если поток зарегистрирован, но видео чёрное, проверьте кодек камеры и доступность WebRTC/MSE в системном WebView.
 
-Версия проекта: **0.1.6**.
+Версия проекта: **0.1.7**.

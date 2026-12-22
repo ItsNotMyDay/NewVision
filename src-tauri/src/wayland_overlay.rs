@@ -42,6 +42,51 @@ pub(crate) struct OverlaySpec {
     pub display_name: String,
 }
 
+fn normalize_output_identity(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn output_identity_score(info: &OutputInfo, monitor_name: &str) -> u8 {
+    let desired = normalize_output_identity(monitor_name);
+    if desired.is_empty() {
+        return 0;
+    }
+
+    let connector_name = info.name.as_deref()
+        .map(normalize_output_identity)
+        .unwrap_or_default();
+    let description = info.description.as_deref()
+        .map(normalize_output_identity)
+        .unwrap_or_default();
+    let model = normalize_output_identity(&info.model);
+    let make_and_model = normalize_output_identity(&format!("{} {}", info.make, info.model));
+
+    if connector_name == desired {
+        return 100;
+    }
+    if description == desired {
+        return 95;
+    }
+    if model == desired {
+        return 90;
+    }
+    if !description.is_empty() && description.contains(&desired) {
+        return 85;
+    }
+    if !model.is_empty() && model.contains(&desired) {
+        return 80;
+    }
+    if make_and_model.contains(&desired) {
+        return 70;
+    }
+
+    0
+}
+
 pub(crate) fn run_from_json(payload: &str) -> Result<(), String> {
     let specs: Vec<OverlaySpec> = serde_json::from_str(payload)
         .map_err(|e| format!("Не удалось прочитать параметры Wayland-индикатора: {e}"))?;
@@ -82,24 +127,63 @@ pub(crate) fn run_from_json(payload: &str) -> Result<(), String> {
         .map_err(|e| format!("Не удалось получить список Wayland-дисплеев: {e}"))?;
 
     let mut outputs = Vec::with_capacity(state.specs.len());
+    let mut used_output_ids = Vec::with_capacity(state.specs.len());
     for spec in &state.specs {
-        let matching = state.output_state.outputs().find(|output| {
-            state.output_state.info(output)
-                .and_then(|info| info.name)
-                .map(|name| name == spec.output_name)
-                .unwrap_or(false)
-        });
-        let output = matching.ok_or_else(|| {
+        // Tauri/winit may expose the monitor's human-readable EDID name
+        // ("LG FULL HD"), while wl_output.name is only the connector
+        // ("HDMI-A-1"). Match all stable identity fields advertised by
+        // the compositor, preferring exact description/model matches.
+        let mut candidates = state.output_state.outputs()
+            .filter_map(|output| {
+                let info = state.output_state.info(output)?;
+                if used_output_ids.contains(&info.id) {
+                    return None;
+                }
+                let score = output_identity_score(&info, &spec.output_name);
+                (score > 0).then_some((score, info.id, output.clone(), info))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|left, right| right.0.cmp(&left.0));
+
+        let best_score = candidates.first().map(|candidate| candidate.0);
+        let matching_count = best_score.map(|score| {
+            candidates.iter().filter(|candidate| candidate.0 == score).count()
+        }).unwrap_or(0);
+
+        if matching_count != 1 {
             let available = state.output_state.outputs()
-                .filter_map(|output| state.output_state.info(&output).and_then(|info| info.name))
+                .filter_map(|output| state.output_state.info(&output))
+                .map(|info| {
+                    format!(
+                        "{} [description: {}; make: {}; model: {}]",
+                        info.name.as_deref().unwrap_or("без connector-имени"),
+                        info.description.as_deref().unwrap_or("—"),
+                        info.make,
+                        info.model
+                    )
+                })
                 .collect::<Vec<_>>()
-                .join(", ");
-            format!(
+                .join("; ");
+            if matching_count > 1 {
+                return Err(format!(
+                    "Не удалось однозначно сопоставить дисплей '{}': найдено несколько подходящих выходов: {}",
+                    spec.output_name,
+                    candidates.iter()
+                        .take_while(|candidate| Some(candidate.0) == best_score)
+                        .map(|candidate| candidate.3.name.as_deref().unwrap_or("без имени").to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            return Err(format!(
                 "Не удалось сопоставить дисплей '{}' с Wayland output. Доступные выходы: {}",
                 spec.output_name,
                 if available.is_empty() { "нет данных".to_string() } else { available }
-            )
-        })?;
+            ));
+        }
+
+        let (_, output_id, output, _) = candidates.remove(0);
+        used_output_ids.push(output_id);
         outputs.push(output);
     }
 
