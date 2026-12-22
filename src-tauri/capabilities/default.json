@@ -27,7 +27,7 @@
           "args": [
             "-config",
             {
-              "validator": "^.*go2rtc\\\\.yaml$"
+              "validator": "^.*go2rtc\\.yaml$"
             }
           ]
         }
