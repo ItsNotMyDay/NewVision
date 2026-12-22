@@ -291,7 +291,7 @@ fn set_pixel(
     color: [u8; 4],
     coverage: u8,
 ) {
-    if x < 0 || y < 0 {
+    if x < 0 || y < 0 || x >= width as i32 {
         return;
     }
     let index = (y as usize * width as usize + x as usize) * 4;

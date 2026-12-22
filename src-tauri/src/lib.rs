@@ -438,7 +438,7 @@ fn list_monitors(
     let monitors = window
         .available_monitors()
         .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
-    let display_names = state.config.lock().map_err(lock_error)?.display_names.clone();
+    let display_names = _state.config.lock().map_err(lock_error)?.display_names.clone();
 
     Ok(monitors
         .iter()
@@ -578,7 +578,7 @@ fn launch_wayland_display_identification(
 #[tauri::command]
 async fn identify_monitors(
     app: AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
 ) -> Result<usize, String> {
     let main_window = app
         .get_webview_window("main")
@@ -608,7 +608,7 @@ async fn identify_monitors(
                 display_name,
             });
         }
-        return launch_wayland_display_identification(&state, specs);
+        return launch_wayland_display_identification(&_state, specs);
     }
 
     // Windows and Linux X11 keep the original Tauri-window implementation.
@@ -1151,7 +1151,8 @@ pub fn maybe_run_wayland_overlay_helper() {
             match wayland_overlay::run_from_json(&payload) {
                 Ok(()) => std::process::exit(0),
                 Err(error) => {
-                    eprintln!("ERROR:{error}");
+                    println!("ERROR:{error}");
+                    let _ = std::io::stdout().flush();
                     std::process::exit(1);
                 }
             }
