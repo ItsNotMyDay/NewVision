@@ -2,5 +2,5 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
-src-tauri/binaries/go2rtc-*.exe
+src-tauri/binaries/go2rtc-*
 src-tauri/resources/go2rtc.exe

@@ -1,6 +1,6 @@
 # NewVision
 
-NewVision — Windows-приложение для одновременного просмотра IP-камер Yoosee по RTSP через Radmin VPN. Стек: Rust + Tauri v2, Vanilla JavaScript + Vite и официальный sidecar go2rtc. Тяжёлые Rust-привязки FFmpeg/GStreamer не используются.
+NewVision — приложение для одновременного просмотра IP-камер Yoosee по RTSP через Radmin VPN на **Windows и Linux x86_64**. Стек: Rust + Tauri v2, Vanilla JavaScript + Vite и официальный sidecar go2rtc.
 
 ## Возможности
 
@@ -16,15 +16,15 @@ NewVision — Windows-приложение для одновременного �
 - Локальные настройки в `config.json` внутри системного каталога конфигурации приложения.
 - go2rtc запускается из Rust как Tauri external sidecar через `tauri-plugin-shell`.
 
-## Требования
+## Поддерживаемые системы
 
-- Windows 10/11 x64.
-- Node.js 22 или новее.
-- Rust stable с MSVC toolchain.
-- Visual Studio Build Tools с компонентом **Desktop development with C++**.
-- WebView2 Runtime.
+- **Windows:** Windows 10/11 x64, WebView2 Runtime.
+- **Linux:** x86_64; AppImage собирается на Ubuntu 22.04. Ubuntu 22.04+ и Debian 12+ — рекомендуемая базовая совместимость. На некоторых дистрибутивах для запуска может потребоваться системный WebKitGTK 4.1.
+- AppImage рассчитан на Linux x86_64; ARM64-сборка пока не выпускается.
 
-## Первый запуск и разработка
+## Разработка в Windows
+
+Требуются Node.js 22+, Rust stable с MSVC toolchain и Visual Studio Build Tools с компонентом **Desktop development with C++**.
 
 В PowerShell из корня проекта:
 
@@ -35,19 +35,32 @@ npm run icons
 npm run tauri dev
 ```
 
-Скрипт `download-go2rtc` запрашивает последний официальный релиз AlexxIT/go2rtc, скачивает `go2rtc_win64.zip`, сверяет SHA-256 (если digest опубликован), извлекает `go2rtc.exe` и помещает его под именем:
+Скрипт `download-go2rtc` загружает официальный Windows x64 sidecar и помещает его в `src-tauri/binaries/go2rtc-x86_64-pc-windows-msvc.exe`.
 
-```text
-src-tauri/binaries/go2rtc-x86_64-pc-windows-msvc.exe
+## Разработка в Linux
+
+Пакеты для Ubuntu/Debian:
+
+```bash
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file jq \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
 ```
 
-Файл sidecar исключён из Git и не коммитится в репозиторий.
+Node.js 22+ и Rust stable должны быть установлены отдельно. Затем из корня проекта:
 
-## Иконки приложения
+```bash
+npm install
+npm run download-go2rtc:linux
+npm run icons
+npm run tauri dev
+```
 
-Исходная SVG-иконка хранится в `src-tauri/icons/app-icon.svg`. Команда `npm run icons` генерирует `icon.ico`, PNG-набор и остальные форматы, необходимые Tauri. GitHub Actions выполняет её автоматически перед сборкой.
+Linux-скрипт скачивает официальный `go2rtc_linux_amd64`, проверяет SHA-256 по метаданным GitHub Release и сохраняет бинарник как `src-tauri/binaries/go2rtc-x86_64-unknown-linux-gnu`.
 
-## Сборка установщика
+## Сборка
+
+### Windows
 
 ```powershell
 npm run tauri build
@@ -55,13 +68,34 @@ npm run tauri build
 
 Установщики NSIS и MSI появятся в `src-tauri/target/release/bundle/`.
 
+### Linux AppImage
+
+```bash
+npm run tauri build -- --bundles appimage
+```
+
+Готовый файл появится в `src-tauri/target/release/bundle/appimage/`. Для запуска:
+
+```bash
+chmod +x NewVision_*.AppImage
+./NewVision_*.AppImage
+```
+
+AppImage настраивается с включением мультимедийного фреймворка GStreamer, который нужен WebKit для воспроизведения потоков. Для большей совместимости с более старыми Linux-системами сборка выполняется на Ubuntu 22.04: минимальная версия glibc базовой системы влияет на совместимость AppImage.
+
 ## GitHub Actions
 
-Workflow `.github/workflows/build.yml` собирает Windows x64 на `windows-latest` с помощью `tauri-apps/tauri-action@v1`. Перед сборкой он скачивает актуальный Windows x64 релиз go2rtc, проверяет его digest и готовит sidecar под требуемым Tauri target triple.
+Workflow `.github/workflows/build.yml` собирает Windows x64 (NSIS/MSI) и Linux x86_64 (AppImage).
 
-- Push и pull request с изменениями исходников запускают сборку и сохраняют установщики как workflow artifacts.
-- Push тега вида `v0.1.0` создаёт Draft GitHub Release с установщиками.
+- Push и pull request с изменениями исходников запускают обе сборки; установщики и AppImage сохраняются как workflow artifacts.
+- Push тега вида `v0.1.5` создаёт Draft GitHub Release с Windows-установщиками и Linux AppImage.
 - `workflow_dispatch` позволяет запустить сборку вручную.
+
+Linux sidecar скачивается из официального релиза AlexxIT/go2rtc и проверяется по SHA-256 до включения в приложение. Бинарные sidecar-файлы не хранятся в Git.
+
+## Иконки приложения
+
+Исходная SVG-иконка хранится в `src-tauri/icons/app-icon.svg`. Команда `npm run icons` генерирует PNG-иконки для Linux, а также ICO и остальные форматы, необходимые Tauri.
 
 ## Видеопотоки
 
@@ -72,16 +106,16 @@ Workflow `.github/workflows/build.yml` собирает Windows x64 на `window
 | `cam_ID_low` | SUB — сетка | `rtsp://admin:***@IP:PORT/onvif2` |
 | `cam_ID_high` | HD — увеличенный просмотр | `rtsp://admin:***@IP:PORT/onvif1` |
 
-Потоки динамически добавляются и удаляются через REST API go2rtc на `127.0.0.1:1984`. API не слушает интерфейсы Radmin VPN/LAN. В WebView2 загружается официальный `video-stream.js` с локального go2rtc; транспорт — WebRTC с MSE fallback.
+Потоки динамически добавляются и удаляются через REST API go2rtc на `127.0.0.1:1984`. API не слушает интерфейсы Radmin VPN/LAN. В WebView загружается официальный `video-stream.js` с локального go2rtc; транспорт — WebRTC с MSE fallback.
 
-**Совместимость кодеков:** для наиболее предсказуемого воспроизведения в WebView2 рекомендуется H.264. Приложение не транскодирует H.265 в H.264.
+**Совместимость кодеков:** для наиболее предсказуемого воспроизведения в WebView рекомендуется H.264. Приложение не транскодирует H.265 в H.264.
 
 ## Безопасность и диагностика
 
-- RTSP-пароли хранятся в `config.json` в открытом виде в пользовательском каталоге приложения. Не передавайте этот файл третьим лицам; перед промышленным распространением рекомендуется защита Windows DPAPI.
+- RTSP-пароли хранятся в `config.json` в открытом виде в пользовательском каталоге приложения. Не передавайте этот файл третьим лицам; перед промышленным распространением рекомендуется защита средствами ОС.
 - Убедитесь, что ПК может подключиться к Radmin VPN IP камеры и что RTSP-порт доступен.
 - При статусе «Камера не в сети» проверьте IP, порт, пароль и пути RTSP в прошивке Yoosee.
-- Если go2rtc не запускается, выполните `npm run download-go2rtc` и проверьте, что sidecar лежит по указанному выше пути.
-- Если поток зарегистрирован, но видео чёрное, проверьте кодек камеры и доступность WebRTC/MSE в WebView2.
+- Если go2rtc не запускается, повторно выполните соответствующую команду загрузки sidecar и проверьте его наличие в `src-tauri/binaries/`.
+- Если поток зарегистрирован, но видео чёрное, проверьте кодек камеры и доступность WebRTC/MSE в системном WebView.
 
-Версия проекта: **0.1.4**.
+Версия проекта: **0.1.5**.

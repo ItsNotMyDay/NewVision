@@ -1,4 +1,4 @@
-name: Windows release build
+name: NewVision multi-platform release build
 
 on:
   push:
@@ -7,6 +7,10 @@ on:
     tags:
       - "v*"
     paths:
+      - ".github/workflows/**"
+      - "README.md"
+      - ".gitignore"
+      - "scripts/download-go2rtc.sh"
       - "index.html"
       - "package.json"
       - "package-lock.json"
@@ -23,6 +27,10 @@ on:
     branches:
       - main
     paths:
+      - ".github/workflows/**"
+      - "README.md"
+      - ".gitignore"
+      - "scripts/download-go2rtc.sh"
       - "index.html"
       - "package.json"
       - "package-lock.json"
@@ -41,7 +49,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: newvision-windows-${{ github.ref }}
+  group: newvision-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -196,3 +204,78 @@ jobs:
           generateReleaseNotes: true
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  build-linux:
+    name: Build NewVision (Linux x64 AppImage)
+    runs-on: ubuntu-22.04
+    needs: build-windows
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Linux build and media dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            wget \
+            file \
+            jq \
+            libxdo-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-libav
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+          cache-on-failure: true
+
+      - name: Download latest go2rtc Linux x64 sidecar
+        run: npm run download-go2rtc:linux
+
+      - name: Install frontend dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Generate Tauri application icons
+        run: npm run icons
+
+      - name: Build Linux AppImage
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --bundles appimage
+          uploadWorkflowArtifacts: true
+          workflowArtifactNamePattern: "NewVision-[version]-[platform]-[arch]-[bundle]"
+
+      - name: Add AppImage to GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: src-tauri/target/release/bundle/appimage/*.AppImage

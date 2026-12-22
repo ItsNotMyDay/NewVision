@@ -2,8 +2,13 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Main NewVision window: monitor discovery, window creation and go2rtc sidecar",
-  "platforms": ["windows"],
-  "windows": ["main"],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:window:allow-create",
     "core:window:allow-available-monitors",
@@ -15,14 +20,18 @@
     "core:window:allow-show",
     {
       "identifier": "shell:allow-spawn",
-      "allow": [{
-        "name": "binaries/go2rtc",
-        "sidecar": true,
-        "args": [
-          "-config",
-          { "validator": "^[A-Za-z]:\\\\.*\\\\go2rtc\\.yaml$" }
-        ]
-      }]
+      "allow": [
+        {
+          "name": "binaries/go2rtc",
+          "sidecar": true,
+          "args": [
+            "-config",
+            {
+              "validator": "^.*go2rtc\\\\.yaml$"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

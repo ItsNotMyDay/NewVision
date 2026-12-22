@@ -2,8 +2,14 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "screen-windows",
   "description": "Monitor windows: window positioning and fullscreen only",
-  "platforms": ["windows"],
-  "windows": ["screen-*", "identify-*"],
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "windows": [
+    "screen-*",
+    "identify-*"
+  ],
   "permissions": [
     "core:window:allow-set-position",
     "core:window:allow-set-size",
