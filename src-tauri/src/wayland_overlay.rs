@@ -135,7 +135,7 @@ pub(crate) fn run_from_json(payload: &str) -> Result<(), String> {
         // the compositor, preferring exact description/model matches.
         let mut candidates = state.output_state.outputs()
             .filter_map(|output| {
-                let info = state.output_state.info(output)?;
+                let info = state.output_state.info(&output)?;
                 if used_output_ids.contains(&info.id) {
                     return None;
                 }
