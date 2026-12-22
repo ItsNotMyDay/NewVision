@@ -13,8 +13,7 @@ use fontdue::{Font, FontSettings};
 use serde::{Deserialize, Serialize};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
-    output::{OutputHandler, OutputState},
+    delegate_registry, output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     shell::{
@@ -432,11 +431,8 @@ impl ShmHandler for OverlayState {
     }
 }
 
-delegate_compositor!(OverlayState);
-delegate_output!(OverlayState);
-delegate_shm!(OverlayState);
-delegate_layer!(OverlayState);
 delegate_registry!(OverlayState);
+smithay_client_toolkit::delegate_dispatch2!(OverlayState);
 
 impl ProvidesRegistryState for OverlayState {
     fn registry(&mut self) -> &mut RegistryState {
