@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod wayland_overlay;
+
 use std::{
     collections::HashMap,
     fs,
@@ -140,6 +143,7 @@ struct AppState {
     sidecar_running: AtomicBool,
     shutting_down: AtomicBool,
     go2rtc_url: String,
+    display_overlay_child: Mutex<Option<std::process::Child>>,
 }
 
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> String {
@@ -503,13 +507,111 @@ fn get_monitor_display_label(
         .unwrap_or(hardware_name))
 }
 
+#[cfg(target_os = "linux")]
+fn launch_wayland_display_identification(
+    state: &AppState,
+    specs: Vec<wayland_overlay::OverlaySpec>,
+) -> Result<usize, String> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
+    if specs.is_empty() {
+        return Ok(0);
+    }
+
+    let mut child_slot = state.display_overlay_child.lock().map_err(lock_error)?;
+    if let Some(mut previous) = child_slot.take() {
+        let _ = previous.kill();
+        let _ = previous.wait();
+    }
+
+    let executable = std::env::current_exe()
+        .map_err(|e| format!("Не удалось определить исполняемый файл NewVision: {e}"))?;
+    let payload = serde_json::to_string(&specs)
+        .map_err(|e| format!("Не удалось подготовить список дисплеев: {e}"))?;
+
+    let mut child = Command::new(executable)
+        .arg("--newvision-wayland-overlay")
+        .arg(payload)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить Wayland-индикатор дисплеев: {e}"))?;
+
+    let stdout = child.stdout.take()
+        .ok_or_else(|| "Не удалось получить канал запуска Wayland-индикатора".to_string())?;
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        let _ = sender.send(line);
+    });
+
+    match receiver.recv_timeout(Duration::from_secs(10)) {
+        Ok(line) if line.trim() == "READY" => {
+            *child_slot = Some(child);
+            Ok(specs.len())
+        }
+        Ok(line) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let details = line.trim();
+            if details.is_empty() {
+                Err("Wayland-индикатор завершился до отображения меток. Проверьте поддержку wlr-layer-shell в композиторе.".to_string())
+            } else {
+                Err(details.strip_prefix("ERROR:")
+                    .unwrap_or(details)
+                    .trim()
+                    .to_string())
+            }
+        }
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("Wayland-индикатор не подтвердил запуск ({error}). Проверьте поддержку zwlr_layer_shell_v1 и доступность шрифтов в системе."))
+        }
+    }
+}
+
 #[tauri::command]
-async fn identify_monitors(app: AppHandle) -> Result<usize, String> {
+async fn identify_monitors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
     let main_window = app
         .get_webview_window("main")
         .ok_or_else(|| "Не найдено главное окно приложения".to_string())?;
     let monitors = main_window.available_monitors()
         .map_err(|e| format!("Не удалось получить мониторы: {e}"))?;
+
+    // On Linux Wayland, window positioning is controlled by the compositor.
+    // Use real layer-shell surfaces bound to wl_output instead of xdg_toplevel windows.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let display_names = state.config.lock().map_err(lock_error)?.display_names.clone();
+        let mut specs = Vec::with_capacity(monitors.len());
+        for (index, monitor) in monitors.iter().enumerate() {
+            let output_name = monitor.name()
+                .map(|name| name.to_string())
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| format!("Не удалось определить Wayland output для дисплея {}.", index + 1))?;
+            let display_name = display_names
+                .get(&index.to_string())
+                .filter(|value| !value.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| output_name.clone());
+            specs.push(wayland_overlay::OverlaySpec {
+                output_name,
+                heading: format!("ДИСПЛЕЙ {}", index + 1),
+                display_name,
+            });
+        }
+        return launch_wayland_display_identification(&state, specs);
+    }
+
+    // Windows and Linux X11 keep the original Tauri-window implementation.
     let mut created = 0usize;
 
     for (index, monitor) in monitors.iter().enumerate() {
@@ -1038,6 +1140,25 @@ fn go2rtc_status(state: State<'_, AppState>) -> bool {
     relay_is_ready(&state.go2rtc_url)
 }
 
+/// If this executable was started in its private Wayland-overlay mode, run the
+/// lightweight layer-shell helper and exit without starting the Tauri UI.
+pub fn maybe_run_wayland_overlay_helper() {
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("--newvision-wayland-overlay") {
+            let payload = args.next().unwrap_or_default();
+            match wayland_overlay::run_from_json(&payload) {
+                Ok(()) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("ERROR:{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -1062,6 +1183,7 @@ pub fn run() {
                 sidecar_running: AtomicBool::new(false),
                 shutting_down: AtomicBool::new(false),
                 go2rtc_url: GO2RTC_BASE_URL.to_string(),
+                display_overlay_child: Mutex::new(None),
             });
 
             if let Err(error) = start_go2rtc(app.handle()) {
@@ -1094,6 +1216,12 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.shutting_down.store(true, Ordering::SeqCst);
+                    if let Ok(mut overlay_child) = state.display_overlay_child.lock() {
+                        if let Some(mut process) = overlay_child.take() {
+                            let _ = process.kill();
+                            let _ = process.wait();
+                        }
+                    }
                     if let Ok(mut child) = state.child.lock() {
                         if let Some(process) = child.take() {
                             let _ = process.kill();
